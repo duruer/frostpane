@@ -1,5 +1,17 @@
 # Changelog
 
+# [1.3.0](https://github.com/duruer/frostpane/compare/v1.2.0...v1.3.0) (2026-12-04)
+
+
+### Bug Fixes
+
+* rebuild unchanged displays on Windows and X11 ([5c722fd](https://github.com/duruer/frostpane/commit/5c722fdfeb22fb77b29bb868944ca510350fe211))
+
+
+### Features
+
+* **macos:** snow on desktop widgets and the real Dock shape ([92d6787](https://github.com/duruer/frostpane/commit/92d6787fba50dd09ecaee99ba94086e1a5ac3857))
+
 # [1.2.0](https://github.com/duruer/frostpane/compare/v1.1.4...v1.2.0) (2026-11-18)
 
 
