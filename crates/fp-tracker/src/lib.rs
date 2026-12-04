@@ -74,6 +74,8 @@ pub struct WindowInfo {
     /// DWM extended frame bounds; `None` when the query failed.
     pub bounds: Option<PixelRect>,
     pub process_name: String,
+    /// Own corner radius in points; `None` = the OS window corner.
+    pub corner: Option<f64>,
 }
 
 /// Class name given to [`WindowInfo::portable`] windows; never a shell class.
@@ -96,6 +98,9 @@ pub struct PortableWindow {
     /// Window opacity; `None` = opaque.
     pub alpha: Option<u8>,
     pub owner: String,
+    /// Own corner radius in points (a desktop widget); `None` = the OS
+    /// window corner.
+    pub corner: Option<f64>,
 }
 
 impl WindowInfo {
@@ -123,6 +128,7 @@ impl WindowInfo {
             layered_alpha: p.alpha,
             bounds: p.bounds,
             process_name: p.owner,
+            corner: p.corner,
         }
     }
 }
@@ -136,6 +142,8 @@ pub struct Listed {
     pub layer: u8,
     pub alpha: f64,
     pub owner: String,
+    /// Own corner radius in points; `None` = [`PollInput::corner`].
+    pub corner: Option<f64>,
 }
 
 /// desktop-native 3.5.3 filter. `None` = skip.
@@ -171,7 +179,14 @@ pub fn filter(w: &WindowInfo) -> Option<Listed> {
     if !sane || bounds.width() <= 0 || bounds.height() <= 0 {
         return None;
     }
-    Some(Listed { id: w.hwnd, bounds, layer: u8::from(topmost), alpha, owner: w.process_name.clone() })
+    Some(Listed {
+        id: w.hwnd,
+        bounds,
+        layer: u8::from(topmost),
+        alpha,
+        owner: w.process_name.clone(),
+        corner: w.corner,
+    })
 }
 
 /// WinEvent hook callbacks mapped to tracker input (3.5.1).
@@ -208,6 +223,8 @@ pub struct PollInput<'a> {
     pub layout: &'a Layout,
     /// OS window corner radius (8 on Windows 11, else 0).
     pub corner: f64,
+    /// Corner radius of the taskbar shelves in points (the macOS Dock).
+    pub shelf_corner: f64,
 }
 
 /// Tracker state that survives overlay rebuilds.
@@ -379,7 +396,7 @@ fn snap_screen(frame: Frame, windows: &[&Listed], input: &PollInput<'_>) -> Scre
             && local.w >= MIN_SURFACE_W
             && local.h >= MIN_SURFACE_H
         {
-            let r = input.corner.max(0.0).min(local.w / 2.0).min(local.h / 2.0);
+            let r = w.corner.unwrap_or(input.corner).max(0.0).min(local.w / 2.0).min(local.h / 2.0);
             let reach = Frame::new(local.x - 1.0, local.max_y() - r - 1.0, local.w + 2.0, r + HEADROOM);
             let above = Frame::new(local.x - 1.0, local.max_y() - r - 1.0, local.w + 2.0, sh);
             let mut s = Surface::new(SurfaceId::Window(w.id), local);
@@ -395,7 +412,9 @@ fn snap_screen(frame: Frame, windows: &[&Listed], input: &PollInput<'_>) -> Scre
     if ground {
         let dock = input.shelves.iter().map(|p| screen.local(*p)).find(|l| l.intersects(&local_screen));
         if let Some(l) = dock {
-            surfaces.push(Surface::new(SurfaceId::Dock, l));
+            let mut s = Surface::new(SurfaceId::Dock, l);
+            s.corner_radius = input.shelf_corner.max(0.0).min(l.w / 2.0).min(l.h / 2.0);
+            surfaces.push(s);
         }
     }
     ScreenSnap { frame, shown, ground, surfaces }
@@ -699,12 +718,23 @@ mod tests {
     }
 
     fn listed(id: i64, b: PixelRect) -> Listed {
-        Listed { id, bounds: b, layer: 0, alpha: 1.0, owner: "o".into() }
+        Listed { id, bounds: b, layer: 0, alpha: 1.0, owner: "o".into(), corner: None }
     }
 
     fn run(t: &mut Tracker, now: f64, l: &Layout, w: Vec<Listed>, shelves: &[PixelRect]) -> PollResult {
         let frames: Vec<Frame> = l.screens().iter().map(|s| s.points).collect();
-        t.poll(now, PollInput { listed: w, cloaked_known: 0, screens: &frames, shelves, layout: l, corner: 8.0 })
+        t.poll(
+            now,
+            PollInput {
+                listed: w,
+                cloaked_known: 0,
+                screens: &frames,
+                shelves,
+                layout: l,
+                corner: 8.0,
+                shelf_corner: 0.0,
+            },
+        )
     }
 
     #[test]
@@ -798,7 +828,15 @@ mod tests {
         let frames = [l.screens()[0].points];
         let r = t.poll(
             6.0,
-            PollInput { listed: vec![], cloaked_known: 2, screens: &frames, shelves: &[], layout: &l, corner: 0.0 },
+            PollInput {
+                listed: vec![],
+                cloaked_known: 2,
+                screens: &frames,
+                shelves: &[],
+                layout: &l,
+                corner: 0.0,
+                shelf_corner: 0.0,
+            },
         );
         assert!(r.to_other_space);
         // clock going backwards gives interval 0, never negative
@@ -811,7 +849,15 @@ mod tests {
         // a single cloaked known window is not a desktop switch
         let r = t.poll(
             20.0,
-            PollInput { listed: vec![], cloaked_known: 1, screens: &frames, shelves: &[], layout: &l, corner: 0.0 },
+            PollInput {
+                listed: vec![],
+                cloaked_known: 1,
+                screens: &frames,
+                shelves: &[],
+                layout: &l,
+                corner: 0.0,
+                shelf_corner: 0.0,
+            },
         );
         assert!(!r.to_other_space);
     }
@@ -846,6 +892,7 @@ mod tests {
                 shelves: &[],
                 layout: &l,
                 corner: -5.0,
+                shelf_corner: 0.0,
             },
         );
         assert_eq!(r.screens[0].surfaces[0].corner_radius, 0.0);
@@ -899,6 +946,30 @@ mod tests {
     }
 
     #[test]
+    fn own_and_shelf_corners() {
+        let l = layout1();
+        let frames: Vec<Frame> = l.screens().iter().map(|s| s.points).collect();
+        let widget = Listed { corner: Some(22.0), ..listed(1, PixelRect::new(100, 300, 300, 500)) };
+        let shelves = [PixelRect::new(300, 760, 700, 800)];
+        let r = Tracker::new().poll(
+            1.0,
+            PollInput {
+                listed: vec![widget],
+                cloaked_known: 0,
+                screens: &frames,
+                shelves: &shelves,
+                layout: &l,
+                corner: 8.0,
+                shelf_corner: 30.0,
+            },
+        );
+        let s = &r.screens[0].surfaces;
+        assert_eq!(s[0].corner_radius, 22.0);
+        // Clamped to half the shelf height.
+        assert_eq!((s[1].id, s[1].corner_radius), (SurfaceId::Dock, 20.0));
+    }
+
+    #[test]
     fn hidden_and_filled() {
         let l = layout1();
         let mut t = Tracker::new();
@@ -928,14 +999,30 @@ mod tests {
         let odd = [Frame::new(5.0, 5.0, 1000.0, 800.0)];
         let r = t.poll(
             1.0,
-            PollInput { listed: vec![], cloaked_known: 0, screens: &odd, shelves: &[], layout: &l, corner: 0.0 },
+            PollInput {
+                listed: vec![],
+                cloaked_known: 0,
+                screens: &odd,
+                shelves: &[],
+                layout: &l,
+                corner: 0.0,
+                shelf_corner: 0.0,
+            },
         );
         assert_eq!(r.screens[0].frame, odd[0]);
         assert!(r.screens[0].ground);
         let empty = Layout::default();
         let r = t.poll(
             2.0,
-            PollInput { listed: vec![], cloaked_known: 0, screens: &odd, shelves: &[], layout: &empty, corner: 0.0 },
+            PollInput {
+                listed: vec![],
+                cloaked_known: 0,
+                screens: &odd,
+                shelves: &[],
+                layout: &empty,
+                corner: 0.0,
+                shelf_corner: 0.0,
+            },
         );
         assert!(r.screens[0].shown && r.screens[0].ground && r.screens[0].surfaces.is_empty());
     }

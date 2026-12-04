@@ -1,5 +1,6 @@
 //! The macOS implementation of the platform seam.
 
+mod ax;
 mod instance;
 mod notify;
 pub mod overlay;
@@ -31,6 +32,9 @@ use std::time::{Duration, Instant};
 
 /// How long a Dock shelf read is reused (the reader is asked for every tick).
 const SHELVES_FOR: Duration = Duration::from_millis(500);
+/// The Dock counts as hovered this long after the cursor left it, while its
+/// magnified icons shrink back.
+const HOVER_HOLD: Duration = Duration::from_secs(1);
 
 type HookTx = Rc<RefCell<Option<Sender<HookEvent>>>>;
 
@@ -41,7 +45,12 @@ pub struct Mac {
     synth: RefCell<HookSynth>,
     hook_tx: HookTx,
     space_switched: Rc<Cell<bool>>,
-    shelves: RefCell<Option<(Instant, Vec<PixelRect>)>>,
+    /// Last Dock strips, and whether the Dock's real frame shaped them.
+    shelves: RefCell<Option<(Instant, Vec<PixelRect>, bool)>>,
+    /// The Dock frame shaping the strips ([`logic::steady_dock`]).
+    dock: Cell<Option<[f64; 4]>>,
+    /// Last time the cursor was over a Dock strip.
+    hovered_at: Cell<Option<Instant>>,
 }
 
 impl Mac {
@@ -53,6 +62,8 @@ impl Mac {
             hook_tx: Rc::default(),
             space_switched: Rc::default(),
             shelves: RefCell::new(None),
+            dock: Cell::new(None),
+            hovered_at: Cell::new(None),
         }
     }
 }
@@ -148,15 +159,44 @@ impl Platform for Mac {
 
     fn taskbar_shelves(&self) -> Vec<PixelRect> {
         let mut cache = self.shelves.borrow_mut();
-        if let Some((at, list)) = cache.as_ref()
+        if let Some((at, list, _)) = cache.as_ref()
             && at.elapsed() < SHELVES_FOR
         {
             return list.clone();
         }
+        let now = Instant::now();
+        // Magnified icons reach up to about twice the strip's height.
+        let over =
+            |r: &PixelRect, (x, y): (i32, i32)| x >= r.left && x < r.right && y >= r.top - r.height() && y < r.bottom;
+        if let (Some((_, old, _)), Some(c)) = (cache.as_ref(), self.cursor())
+            && old.iter().any(|r| over(r, c))
+        {
+            self.hovered_at.set(Some(now));
+        }
+        let hovering = self.hovered_at.get().is_some_and(|t| now - t < HOVER_HOLD);
+        let dock = logic::steady_dock(self.dock.get(), ax::dock_frame(), hovering);
+        self.dock.set(dock);
         let (raws, sp) = screens::read(self.mtm);
-        let list = logic::shelves(&raws, sp);
-        *cache = Some((Instant::now(), list.clone()));
+        let list = logic::shelves(&raws, sp, dock);
+        *cache = Some((now, list.clone(), dock.is_some()));
         list
+    }
+
+    /// The Dock's rounded ends, once its real frame is known; the full-width
+    /// fallback strip keeps square ends.
+    fn taskbar_corner(&self) -> f64 {
+        let known = self.shelves.borrow().as_ref().is_some_and(|(_, _, dock)| *dock);
+        if known { logic::DOCK_CORNER } else { 0.0 }
+    }
+
+    fn ask_access(&self) -> bool {
+        ax::ask()
+    }
+
+    /// The screen-parameters notification can come more than once for one
+    /// Dock change; a repeat with nothing changed keeps the snow.
+    fn rebuild_unchanged_displays(&self) -> bool {
+        false
     }
 
     fn time_zone_id(&self) -> String {

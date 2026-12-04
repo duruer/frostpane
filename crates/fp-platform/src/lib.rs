@@ -126,6 +126,10 @@ pub trait Platform {
     fn windows(&self) -> Vec<fp_tracker::WindowInfo>;
     /// Bottom, non-auto-hide taskbar rects in pixels.
     fn taskbar_shelves(&self) -> Vec<PixelRect>;
+    /// Corner radius of those shelves in points (0 = square ends).
+    fn taskbar_corner(&self) -> f64 {
+        0.0
+    }
     /// Windows time-zone id (e.g. "W. Europe Standard Time").
     fn time_zone_id(&self) -> String;
     /// Corner radius of app windows (8 on Windows 11, else 0).
@@ -133,6 +137,20 @@ pub trait Platform {
     /// Process setup that must run before any window exists (Windows: DPI
     /// awareness).
     fn init_process(&self) {}
+    /// Shows the OS prompt for the access that gives exact taskbar geometry
+    /// (macOS: Accessibility, for the Dock's width). False when nothing was
+    /// asked (not needed here, or already granted).
+    fn ask_access(&self) -> bool {
+        false
+    }
+    /// Whether a display event that changed nothing the overlay panels
+    /// depend on (not even a work area) still rebuilds them. True by
+    /// default: on Windows and X11 the event also follows HDR, refresh-rate
+    /// and driver changes, and new panels get new GPU surfaces. macOS keeps
+    /// the panels and the snow on them.
+    fn rebuild_unchanged_displays(&self) -> bool {
+        true
+    }
     /// Local time minus UTC in seconds, daylight saving included.
     fn utc_offset_s(&self) -> i32;
     /// Milliseconds since the system booted (start-at-login check).

@@ -114,6 +114,7 @@ Go to the [**latest release**](https://github.com/duruer/frostpane/releases/late
    ```
 
 3. Frostpane shows up as an icon in the menu bar. It has no Dock icon.
+4. On the first start macOS asks whether Frostpane may use **Accessibility**. Frostpane only uses it to read where the Dock is, so snow settles on the Dock itself and not on the empty space beside it. Without it everything else works the same. You can change it any time in **System Settings → Privacy & Security → Accessibility**.
 
 ### Linux
 

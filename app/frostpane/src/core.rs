@@ -433,6 +433,24 @@ fn take_rebuild(pending: &mut bool, rescaled: bool) -> bool {
     std::mem::take(pending)
 }
 
+/// The overlay panels depend only on each monitor's id, frame, scale and
+/// primary flag. A work-area change alone (the macOS Dock growing when a
+/// window is minimized) keeps the panels and the snow on them.
+fn same_panels(old: &[MonitorInfo], new: &[MonitorInfo]) -> bool {
+    old.len() == new.len()
+        && old
+            .iter()
+            .zip(new)
+            .all(|(a, b)| a.id == b.id && a.pixels == b.pixels && a.scale == b.scale && a.primary == b.primary)
+}
+
+/// A display event keeps the panels when only a work area changed, or when
+/// nothing changed and the platform does not rebuild for that
+/// ([`Platform::rebuild_unchanged_displays`]).
+fn keeps_panels(old: &[MonitorInfo], new: &[MonitorInfo], rebuild_unchanged: bool) -> bool {
+    same_panels(old, new) && (!rebuild_unchanged || old.iter().zip(new).any(|(a, b)| a.work != b.work))
+}
+
 /// Reads reduced motion now and builds the factory with it (once per build).
 fn motion_factory(
     platform: &dyn Platform,
@@ -696,7 +714,7 @@ impl Core {
         }
         let rescaled = self.overlay.as_ref().is_some_and(OverlayHost::rescaled);
         if take_rebuild(&mut self.rebuild_pending, rescaled) {
-            self.rebuild_displays();
+            self.rebuild_displays(rescaled);
         }
         if !self.sleep.asleep() {
             self.shelves.step(now, self.platform.shelves_reader());
@@ -779,27 +797,33 @@ impl Core {
         self.push_overlay();
     }
 
-    fn rebuild_displays(&mut self) {
+    fn rebuild_displays(&mut self, rescaled: bool) {
         let had_none = self.monitors.is_empty();
-        self.monitors = self.platform.monitors();
+        let monitors = self.platform.monitors();
+        let keep_panels = !rescaled
+            && self.overlay.is_some()
+            && keeps_panels(&self.monitors, &monitors, self.platform.rebuild_unchanged_displays());
+        self.monitors = monitors;
         self.layout = Layout::new(self.monitors.clone());
-        if let Some(o) = self.overlay.as_mut() {
-            match o.rebuild(&self.monitors) {
-                Err(e) => log::warn!("overlay rebuild failed: {e}"),
-                Ok(()) => {
-                    // New panels re-read reduced motion (desktop-native 3.7).
-                    if let Some(kind) = self.weathers.shown_weather() {
-                        let (rm, f) = motion_factory(&*self.platform, kind, self.feed.clone(), self.seed);
-                        self.reduce_motion = rm;
-                        o.set_effect(Some(f));
+        if !keep_panels {
+            if let Some(o) = self.overlay.as_mut() {
+                match o.rebuild(&self.monitors) {
+                    Err(e) => log::warn!("overlay rebuild failed: {e}"),
+                    Ok(()) => {
+                        // New panels re-read reduced motion (desktop-native 3.7).
+                        if let Some(kind) = self.weathers.shown_weather() {
+                            let (rm, f) = motion_factory(&*self.platform, kind, self.feed.clone(), self.seed);
+                            self.reduce_motion = rm;
+                            o.set_effect(Some(f));
+                        }
                     }
                 }
             }
+            self.tracker.rebuilt();
+            // The first poll after a rebuild reads the power state at once (3.5.2).
+            self.next_power = self.clock.now();
+            self.pause_if_asleep();
         }
-        self.tracker.rebuilt();
-        // The first poll after a rebuild reads the power state at once (3.5.2).
-        self.next_power = self.clock.now();
-        self.pause_if_asleep();
         self.recompute_main_frame();
         let host = self.host_info();
         self.shell.set_host(host);
@@ -925,6 +949,7 @@ impl Core {
                 shelves: &self.shelves.list,
                 layout: &self.layout,
                 corner: self.corner,
+                shelf_corner: self.platform.taskbar_corner(),
             },
         );
         publish_screens(&self.feed, &result.screens);
@@ -2321,6 +2346,7 @@ mod tests {
             shelves: &shelves,
             layout: &layout,
             corner: 8.0,
+            shelf_corner: 0.0,
         };
         let snaps = Tracker::new().poll(1.0, input).screens;
         (layout, snaps)
@@ -2552,6 +2578,34 @@ mod tests {
         assert!(system_actions(&mut s, SystemEvent::DisplaysChanged).rebuild);
         assert!(system_actions(&mut s, SystemEvent::ThemeChanged).theme);
         assert!(system_actions(&mut s, SystemEvent::PowerChanged).power);
+    }
+
+    #[test]
+    fn work_area_change_keeps_panels() {
+        let m = |px: PixelRect, work: PixelRect| MonitorInfo {
+            id: "a".into(),
+            name: "A".into(),
+            pixels: px,
+            work,
+            scale: 2.0,
+            primary: true,
+        };
+        let full = PixelRect::new(0, 0, 2880, 1800);
+        let old = [m(full, PixelRect::new(0, 50, 2880, 1660))];
+        assert!(same_panels(&old, &[m(full, PixelRect::new(0, 50, 2880, 1600))]));
+        assert!(!same_panels(&old, &[m(PixelRect::new(0, 0, 1920, 1080), full)]));
+        assert!(!same_panels(&old, &[MonitorInfo { scale: 1.0, ..old[0].clone() }]));
+        assert!(!same_panels(&old, &[MonitorInfo { id: "b".into(), ..old[0].clone() }]));
+        assert!(!same_panels(&old, &[]));
+        // Only a work area changed: every platform keeps the panels.
+        let dock_grew = [m(full, PixelRect::new(0, 50, 2880, 1600))];
+        assert!(keeps_panels(&old, &dock_grew, true) && keeps_panels(&old, &dock_grew, false));
+        // Nothing changed (HDR, refresh rate, driver): Windows/X11 rebuild,
+        // macOS keeps.
+        assert!(!keeps_panels(&old, &old, true) && keeps_panels(&old, &old, false));
+        // A frame change always rebuilds.
+        let resized = [m(PixelRect::new(0, 0, 1920, 1080), full)];
+        assert!(!keeps_panels(&old, &resized, true) && !keeps_panels(&old, &resized, false));
     }
 
     #[test]

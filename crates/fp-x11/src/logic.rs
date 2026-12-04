@@ -199,6 +199,7 @@ pub fn client_info(f: &ClientFacts, current_desktop: Option<u32>, own_pid: u32) 
         own_process: f.pid == Some(own_pid),
         alpha: opacity_alpha(f.opacity),
         owner: f.owner.clone(),
+        corner: None,
     }))
 }
 

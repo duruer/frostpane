@@ -25,16 +25,31 @@ pub const NORMAL_LEVEL: i64 = 0;
 pub const UNDER_DOCK_LEVEL: i64 = 19;
 /// `kCGDockWindowLevel`. Foreign windows at or above it are system chrome.
 pub const DOCK_LEVEL: i64 = 20;
-/// `kCGStatusWindowLevel`: front overlay panels (above the Dock, so snow lies
-/// on it) and the "above" panel of behind mode.
-pub const PANEL_LEVEL: i64 = 25;
-/// Our own topmost windows (cards, front sprites) stay above the panels.
-pub const FRONT_LEVEL: i64 = PANEL_LEVEL + 1;
+/// Front overlay panels and the "above" panel of behind mode: right below the
+/// Dock. Snow on the Dock rests above its background, in the Dock window's
+/// clear part, so it still shows, while the Dock draws its magnified icons
+/// in front of the snow.
+pub const PANEL_LEVEL: i64 = UNDER_DOCK_LEVEL;
+/// `kCGStatusWindowLevel` + 1: our own topmost windows (cards, front sprites)
+/// stay above the panels and the Dock.
+pub const FRONT_LEVEL: i64 = 26;
 /// Behind mode: the main panel right above the desktop icons.
 pub const BEHIND_LEVEL: i64 = DESKTOP_ICON_LEVEL + 1;
 /// Desktop-band sprites, one above the behind panel (Windows puts them right
 /// above the shell after the panel, so they end above it too).
 pub const DESKTOP_SPRITE_LEVEL: i64 = DESKTOP_ICON_LEVEL + 2;
+
+/// Desktop widgets (Notification Center's windows on the desktop), as the
+/// window list reports them (macOS 26), two above Finder's icons there. The
+/// owner name is localized, so the level identifies them.
+pub const WIDGET_LEVEL: i64 = MIN_LEVEL + 47;
+/// Transparent margin around a widget's card inside its window, in points
+/// (a small widget: a 180-point window around a 160-point card).
+pub const WIDGET_MARGIN: f64 = 10.0;
+/// Corner radius of a widget's card in points.
+pub const WIDGET_CORNER: f64 = 22.0;
+/// Corner radius of the Dock's background in points (macOS 26).
+pub const DOCK_CORNER: f64 = 19.0;
 
 /// Sentinel `WinId` of the Dock (`SpriteBackend::lowest_taskbar`), so
 /// `fp-layered`'s band logic needs no change: `Place::After(DOCK)` = level 19.
@@ -193,18 +208,39 @@ pub fn display_key(vendor: u32, model: u32, serial: u32, display: u32) -> String
     }
 }
 
-/// The Dock strip of one screen: the part of `frame` below `visibleFrame`,
-/// across the whole screen width (desktop-native 3.5.6 uses bottom taskbars
-/// only; a left/right Dock or a hidden one gives none).
-pub fn dock_shelf(s: &RawScreen, sp: Space) -> Option<PixelRect> {
+/// The Dock strip of one screen: the part of `frame` below `visibleFrame`
+/// (desktop-native 3.5.6 uses bottom taskbars only; a left/right Dock or a
+/// hidden one gives none). `dock` is the Dock's icon strip in Quartz points
+/// when Accessibility access lets us read it: the strip then spans the Dock's
+/// width only, else the whole screen width.
+pub fn dock_shelf(s: &RawScreen, sp: Space, dock: Option<[f64; 4]>) -> Option<PixelRect> {
     let gap = s.visible.y - s.frame.y;
-    (gap.is_finite() && gap >= 1.0 && s.frame.w > 0.0)
-        .then(|| sp.rect_px(CocoaRect::new(s.frame.x, s.frame.y, s.frame.w, gap.min(s.frame.h))))
+    let mut strip = (gap.is_finite() && gap >= 1.0 && s.frame.w > 0.0)
+        .then(|| sp.rect_px(CocoaRect::new(s.frame.x, s.frame.y, s.frame.w, gap.min(s.frame.h))))?;
+    if let Some([x, y, w, h]) = dock.filter(|d| d.iter().all(|v| v.is_finite()) && d[2] > 0.0) {
+        let d = points_to_pixels(x, y, w, h, sp.scale);
+        let (left, right) = (strip.left.max(d.left), strip.right.min(d.right));
+        if left < right {
+            strip.left = left;
+            strip.right = right;
+        }
+    }
+    Some(strip)
+}
+
+/// Dock magnification grows the Dock's frame under the cursor. While the
+/// cursor is over the Dock (`hovering`), the frame read before it came keeps
+/// shaping the strip, so the snow on the Dock does not slide.
+pub fn steady_dock(held: Option<[f64; 4]>, read: Option<[f64; 4]>, hovering: bool) -> Option<[f64; 4]> {
+    match (held, read) {
+        (Some(h), Some(_)) if hovering => Some(h),
+        _ => read,
+    }
 }
 
 /// Every screen's Dock strip.
-pub fn shelves(screens: &[RawScreen], sp: Space) -> Vec<PixelRect> {
-    screens.iter().filter_map(|s| dock_shelf(s, sp)).collect()
+pub fn shelves(screens: &[RawScreen], sp: Space, dock: Option<[f64; 4]>) -> Vec<PixelRect> {
+    screens.iter().filter_map(|s| dock_shelf(s, sp, dock)).collect()
 }
 
 /// Cocoa frame of a sprite window whose top-left is at pixel `(x, y)`.
@@ -287,26 +323,43 @@ impl RawWindow {
     fn is_app(&self) -> bool {
         (NORMAL_LEVEL..DOCK_LEVEL).contains(&self.layer) && !SKIP_OWNERS.contains(&self.owner.as_str())
     }
+
+    /// A foreign desktop widget: snow lands on it like on a window below
+    /// every app window.
+    fn is_widget(&self, own_pid: i64) -> bool {
+        self.layer == WIDGET_LEVEL && self.pid != own_pid && !SKIP_OWNERS.contains(&self.owner.as_str())
+    }
 }
 
-/// Porting design 3.1 mapping: layer 0 -> normal window, 0 < layer < 20 ->
-/// topmost (occluder only), anything else (Dock, menu bar, Control Center,
-/// notifications, desktop) -> skipped. Own windows keep the Windows rule
-/// (`fp_tracker::filter` lists them unless topmost).
+/// Porting design 3.1 mapping: layer 0 and desktop widgets -> normal window,
+/// 0 < layer < 20 -> topmost (occluder only), anything else (Dock, menu bar,
+/// Control Center, notifications, desktop) -> skipped. Own windows keep the
+/// Windows rule (`fp_tracker::filter` lists them unless topmost).
 pub fn portable(w: &RawWindow, own_pid: i64, sp: Space) -> Option<PortableWindow> {
-    if !w.is_app() {
+    let widget = w.is_widget(own_pid);
+    if !w.is_app() && !widget {
         return None;
     }
     let alpha = (w.alpha < 1.0).then(|| (w.alpha * 255.0).round() as u8);
+    let bounds = if widget {
+        // Snow lands on the card, not on the window's transparent margin.
+        let m = WIDGET_MARGIN;
+        w.bounds
+            .filter(|b| b[2] > 2.0 * m && b[3] > 2.0 * m)
+            .map(|[x, y, bw, bh]| points_to_pixels(x + m, y + m, bw - 2.0 * m, bh - 2.0 * m, sp.scale))
+    } else {
+        w.rect_px(sp)
+    };
     Some(PortableWindow {
         id: w.id,
-        bounds: w.rect_px(sp),
+        bounds,
         iconic: false,
         cloaked: false,
         topmost: w.layer > NORMAL_LEVEL,
         own_process: w.pid == own_pid,
         alpha,
         owner: w.owner.clone(),
+        corner: widget.then_some(WIDGET_CORNER),
     })
 }
 
@@ -510,7 +563,7 @@ mod tests {
     fn levels() {
         assert_eq!(DESKTOP_ICON_LEVEL, -2_147_483_608);
         const { assert!(BEHIND_LEVEL < DESKTOP_SPRITE_LEVEL && DESKTOP_SPRITE_LEVEL < NORMAL_LEVEL) };
-        const { assert!(UNDER_DOCK_LEVEL < DOCK_LEVEL && DOCK_LEVEL < PANEL_LEVEL && PANEL_LEVEL < FRONT_LEVEL) };
+        const { assert!(PANEL_LEVEL < DOCK_LEVEL && DOCK_LEVEL < FRONT_LEVEL) };
         assert!(dock_above(UNDER_DOCK_LEVEL) && dock_above(DESKTOP_SPRITE_LEVEL));
         assert!(!dock_above(FRONT_LEVEL) && !dock_above(DOCK_LEVEL));
         assert_eq!(WINDOW_CORNER, 10.0);
@@ -548,9 +601,23 @@ mod tests {
         assert_eq!(mons[1].pixels, PixelRect::new(-3840, -560, 0, 1600));
         assert_eq!(mons[1].scale, 2.0);
         // Dock strip on the primary only.
-        assert_eq!(dock_shelf(&primary, sp), Some(PixelRect::new(0, 1660, 2880, 1800)));
-        assert_eq!(dock_shelf(&left, sp), None);
-        assert_eq!(shelves(&[primary.clone(), left], sp).len(), 1);
+        assert_eq!(dock_shelf(&primary, sp, None), Some(PixelRect::new(0, 1660, 2880, 1800)));
+        assert_eq!(dock_shelf(&left, sp, None), None);
+        assert_eq!(shelves(&[primary.clone(), left.clone()], sp, None).len(), 1);
+        // With the Dock's frame (Accessibility) the strip spans the Dock only.
+        let dock = Some([400.0, 832.0, 640.0, 64.0]);
+        assert_eq!(dock_shelf(&primary, sp, dock), Some(PixelRect::new(800, 1660, 2080, 1800)));
+        assert_eq!(shelves(&[primary.clone(), left], sp, dock), vec![PixelRect::new(800, 1660, 2080, 1800)]);
+        // Magnification under the cursor keeps the frame read before it.
+        let big = Some([300.0, 800.0, 840.0, 96.0]);
+        assert_eq!(steady_dock(dock, big, true), dock);
+        assert_eq!(steady_dock(dock, big, false), big);
+        assert_eq!(steady_dock(None, big, true), big);
+        assert_eq!(steady_dock(dock, None, true), None);
+        // A frame off this screen or a broken one keeps the full width.
+        for odd in [[-3000.0, 832.0, 500.0, 64.0], [f64::NAN, 0.0, 10.0, 10.0], [400.0, 832.0, 0.0, 64.0]] {
+            assert_eq!(dock_shelf(&primary, sp, Some(odd)), Some(PixelRect::new(0, 1660, 2880, 1800)), "{odd:?}");
+        }
         // Primary sorts first even when another screen is further left;
         // duplicate keys and names are made unique.
         let twin = screen("k", CocoaRect::new(1440.0, 0.0, 100.0, 100.0), CocoaRect::default(), 1.0);
@@ -660,11 +727,19 @@ mod tests {
         let p = portable(&floating, 99, sp).unwrap();
         assert!(p.topmost && p.own_process);
         assert_eq!(p.alpha, Some(128));
-        for layer in [DOCK_LEVEL, PANEL_LEVEL, 1000, -1, DESKTOP_ICON_LEVEL] {
+        for layer in [DOCK_LEVEL, FRONT_LEVEL, 1000, -1, DESKTOP_ICON_LEVEL] {
             assert!(portable(&RawWindow { layer, ..normal.clone() }, 99, sp).is_none(), "{layer}");
         }
         assert!(portable(&RawWindow { owner: "Window Server".into(), ..normal.clone() }, 99, sp).is_none());
         assert!(portable(&RawWindow { owner: "Dock".into(), ..normal.clone() }, 99, sp).is_none());
+        // Desktop widgets are normal windows; our own desktop sprites at that level are not.
+        let widget = RawWindow { layer: WIDGET_LEVEL, owner: "Centro de notificaciones".into(), ..normal.clone() };
+        let p = portable(&widget, 99, sp).unwrap();
+        assert!(!p.topmost && !p.own_process);
+        // The card inside the 10-point margin: 20..300 x 30..210 points.
+        assert_eq!(p.bounds, Some(PixelRect::new(40, 60, 600, 420)));
+        assert_eq!(p.corner, Some(WIDGET_CORNER));
+        assert!(portable(&RawWindow { pid: 99, ..widget }, 99, sp).is_none());
         assert_eq!(portable(&RawWindow { bounds: None, ..normal }, 99, sp).unwrap().bounds, None);
         let c = cloaked(5);
         assert!(c.cloaked && c.id == 5 && c.bounds.is_none());

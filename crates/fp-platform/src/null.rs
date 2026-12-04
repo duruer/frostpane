@@ -287,6 +287,11 @@ mod tests {
         assert!(!p.has_geometry());
         assert!(p.shelves_reader()().is_empty());
         p.init_process();
+        // Trait defaults: square taskbar ends, no access prompt, and a
+        // rebuild for display events that changed nothing.
+        assert_eq!(p.taskbar_corner(), 0.0);
+        assert!(!p.ask_access());
+        assert!(p.rebuild_unchanged_displays());
         p.single_instance(false).first().expect("first").listen(Box::new(nop));
         assert!(Instance::Second.first().is_none());
         let q = NullPlatform { utc_offset: || 7200, ..p.clone() };

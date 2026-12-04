@@ -120,8 +120,8 @@ impl PanelWindow for Panel {
         self.shown.set(on);
     }
 
-    /// `Front`: status level, above the Dock. `Behind`: right above the
-    /// desktop icons, below every app window.
+    /// `Front`: right below the Dock, above every app window. `Behind`: right
+    /// above the desktop icons, below every app window.
     fn stack(&self, s: Stack) {
         let level = match s {
             Stack::Front => PANEL_LEVEL,

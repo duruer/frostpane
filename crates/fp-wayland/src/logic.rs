@@ -342,6 +342,7 @@ pub fn to_infos(list: &[Foreign], s: f64, own_pid: u32) -> Vec<WindowInfo> {
                 own_process: w.pid == Some(own_pid),
                 alpha: w.alpha,
                 owner: w.owner.clone(),
+                corner: None,
             })
         })
         .collect()
