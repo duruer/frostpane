@@ -1084,3 +1084,108 @@ fn unusable_stage_keeps_the_fight_request() {
     assert_eq!(r.world.fight_req, Some((None, true)));
     assert!(r.world.fight_frame.is_none());
 }
+
+// ---- a weather that is not known yet ----
+
+/// A running world with one snowman, waiting or snowing.
+fn snowman_rig(snowing: bool) -> Rig {
+    let mut r = Rig::with(saved_with("standingSnowmen", json!([saved_stack(900.0)])), vec![snap_bare()]);
+    r.snowing = snowing;
+    r.world.set_weather_pending(!snowing);
+    r
+}
+
+#[test]
+fn snowmen_wait_for_the_first_forecast() {
+    let mut r = snowman_rig(false);
+    r.run(600.0);
+    assert!(r.pref("standingSnowmen").is_none(), "kept for as long as it takes");
+    // quitting while waiting keeps them too
+    let mut out = WorldOutput::default();
+    r.world.shutdown(&mut out);
+    assert!(out.prefs.iter().all(|(k, _)| *k != "standingSnowmen"));
+    // snow at last
+    r.world.set_weather_pending(false);
+    r.snowing = true;
+    r.run(1.0);
+    assert_eq!(r.world.balls.prey().len(), 1);
+    // and once snow is known to stop they are forgotten as ever
+    r.snowing = false;
+    r.step(DT);
+    assert_eq!(r.pref("standingSnowmen"), Some(&json!([])));
+}
+
+#[test]
+fn a_first_forecast_without_snow_forgets_the_snowmen() {
+    let mut r = snowman_rig(false);
+    r.run(1.0);
+    // a battery pause in between still keeps them
+    r.world.set_paused_for_battery(true);
+    r.world.set_weather_pending(false);
+    r.run(1.0);
+    assert!(r.pref("standingSnowmen").is_none());
+    r.world.set_paused_for_battery(false);
+    r.step(DT);
+    assert_eq!(r.pref("standingSnowmen"), Some(&json!([])));
+}
+
+#[test]
+fn live_snowmen_are_saved_when_the_weather_becomes_unknown() {
+    let mut r = snowman_rig(true);
+    r.run(1.0);
+    // a second one, not in the autosave yet
+    r.world.unload(&Cargo { tree: None, snowman: Some(saved_stack(0.0)) }, 300.0, frame());
+    r.world.set_weather_pending(true);
+    r.snowing = false;
+    r.step(DT);
+    assert_eq!(r.world.balls.count(), 0);
+    assert_eq!(r.pref("standingSnowmen").unwrap().as_array().unwrap().len(), 2);
+    r.run(30.0);
+    r.world.set_weather_pending(false);
+    r.snowing = true;
+    r.run(1.0);
+    assert_eq!(r.world.balls.prey().len(), 2);
+}
+
+#[test]
+fn a_snowman_on_the_train_survives_its_screen() {
+    let left = snap_bare();
+    let right = ScreenSnap { frame: Frame::new(1920.0, 0.0, 1920.0, 1080.0), ..snap_bare() };
+    for landed in [false, true] {
+        let mut r =
+            Rig::with(saved_with("standingSnowmen", json!([saved_stack(2900.0)])), vec![left.clone(), right.clone()]);
+        r.world.saved["standingSnowmen"][0]["ScreenX"] = json!(1920.0);
+        r.main = Some(right.frame);
+        r.run(1.0);
+        r.world.command(Command::SendTrain, r.now);
+        assert!(r.until(60.0, |r| r.station().is_some()));
+        let pick = r.station().unwrap()[0].0;
+        r.world.command(Command::TrainFetch(pick), r.now);
+        assert!(r.until(60.0, |r| r.world.riders.iter().any(|x| x.boarded == landed)));
+        r.main = None;
+        r.snaps = vec![left.clone()];
+        r.run(8.0);
+        assert_eq!(r.world.balls.prey().len(), 1, "landed {landed}");
+        let foot = r.world.balls.standing_snowmen()[0].1;
+        assert!(foot.x > 1800.0 && foot.x < 1920.0, "{foot:?}");
+        let saved = r.pref("standingSnowmen").unwrap();
+        assert_eq!(saved.as_array().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn a_removed_screen_keeps_the_saved_snowmen() {
+    let right = ScreenSnap { frame: Frame::new(1920.0, 0.0, 1920.0, 1080.0), ..snap_with_dock() };
+    let mut second = saved_stack(3500.0);
+    second["ScreenX"] = json!(1920.0);
+    second["Place"] = json!(1);
+    let saved = saved_with("standingSnowmen", json!([saved_stack(900.0), second]));
+    let mut r = Rig::with(saved, vec![snap_with_dock(), right]);
+    r.run(1.0);
+    r.snaps = Vec::new();
+    r.run(5.0);
+    r.snaps = vec![snap_with_dock()];
+    r.run(5.0);
+    assert_eq!(r.world.balls.prey().len(), 2);
+    assert_eq!(r.pref("standingSnowmen").unwrap().as_array().unwrap().len(), 2);
+}

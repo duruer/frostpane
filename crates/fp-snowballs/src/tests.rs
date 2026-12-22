@@ -1324,3 +1324,268 @@ fn dressable_needs_a_standing_three_stack() {
     s.balls.list[i].gone = true;
     assert!(!s.balls.dressable(three[0]), "gone");
 }
+
+// ---- screens that go away ----
+
+const TALL: [f64; 3] = [20.0, 15.0, 10.0];
+
+fn screen_at(x: f64, w: f64, h: f64, surfaces: Vec<Surface>) -> ScreenSnap {
+    ScreenSnap { frame: Frame::new(x, 0.0, w, h), shown: true, ground: true, surfaces }
+}
+fn key_at(x: f64, id: SurfaceId) -> LedgeKey {
+    LedgeKey::new(Vec2::new(x, 0.0), id)
+}
+
+impl Sim {
+    fn screens(snaps: &[ScreenSnap]) -> Sim {
+        let mut s = Sim::new(vec![]);
+        s.ledges = Ledges::default();
+        s.show(snaps);
+        s.step(1);
+        s
+    }
+    fn show(&mut self, snaps: &[ScreenSnap]) {
+        self.ledges.read(snaps, self.now);
+    }
+    /// Two screens side by side: 0..1000 and 1000..2000.
+    fn pair() -> Sim {
+        Sim::screens(&[screen_at(0.0, 1000.0, 700.0, vec![]), screen_at(1000.0, 1000.0, 700.0, vec![])])
+    }
+    /// Snowmen as `(bottom, ledge, x)`; every one must be whole.
+    fn snowmen(&self) -> Vec<(u64, LedgeKey, f64)> {
+        self.balls
+            .prey()
+            .iter()
+            .map(|(id, parts)| {
+                assert_eq!(parts.len(), 3);
+                assert!(parts.iter().all(|p| (p.0.x - parts[0].0.x).abs() < 1e-6));
+                let b = self.ball(*id);
+                let Support::Ledge(key) = b.support else { panic!("{:?}", b.support) };
+                (*id, key, b.c.x)
+            })
+            .collect()
+    }
+}
+
+#[test]
+fn snowmen_of_a_removed_screen_move_to_the_nearest_edge() {
+    let mut s = Sim::pair();
+    let right = key_at(1000.0, SurfaceId::Ground);
+    let ids: Vec<u64> =
+        [1200.0, 1500.0, 1900.0].map(|x| stack(&mut s.balls, x, 24.0, right, &TALL)[0]).into_iter().collect();
+    let look = Look { hat: Some(Hat::Viking), ..Look::classic() };
+    s.balls.restyle(ids[1], Some(look));
+    let home = stack(&mut s.balls, 300.0, 24.0, gkey(), &TALL)[0];
+    let loose = s.put(1700.0, 14.0, 10.0, Support::Ledge(right));
+    // the button is down on one of them
+    s.balls.pressed = Some((ids[1], Vec2::new(1500.0, 24.0)));
+    s.ptr = ptr(1500.0, 24.0, true, None);
+    s.step(1);
+    assert!(s.balls.pressed.is_some());
+    s.show(&[screen_at(0.0, 1000.0, 700.0, vec![])]);
+    s.step(400);
+    let men = s.snowmen();
+    assert_eq!(men.len(), 4);
+    for (id, key, x) in &men {
+        assert_eq!(*key, gkey());
+        assert!(if *id == home { *x == 300.0 } else { *x > 800.0 && *x <= 980.0 }, "{men:?}");
+        for other in men.iter().filter(|m| m.0 != *id) {
+            assert!((other.2 - x).abs() >= 40.0, "{men:?}");
+        }
+    }
+    assert_eq!(s.balls.look(ids[1]), Some(look));
+    assert!(s.balls.pressed.is_none());
+    assert!(s.balls.idx(loose).is_none(), "loose balls may go");
+    // the record follows, and the watch ends
+    let saved = s.balls.save_json().unwrap();
+    assert_eq!(saved.as_array().unwrap().len(), 4);
+    assert!(s.out.contains(&BallEvent::Dirty));
+    assert!(s.balls.list.iter().all(|b| !b.uprooted));
+    assert_eq!(s.bursts(), 0);
+}
+
+#[test]
+fn snowmen_follow_a_shrinking_screen() {
+    // on the ground, on the dock, and on windows beside and above the new frame
+    let wide = vec![
+        Surface::new(SurfaceId::Dock, Frame::new(600.0, 0.0, 1300.0, 40.0)),
+        window(5, 200.0, 1000.0, 300.0, 40.0),
+        window(6, 1500.0, 300.0, 300.0, 40.0),
+    ];
+    let mut s = Sim::screens(&[screen_at(0.0, 2000.0, 1100.0, wide)]);
+    stack(&mut s.balls, 1950.0, 24.0, gkey(), &TALL);
+    stack(&mut s.balls, 1200.0, 59.0, dkey(), &TALL);
+    stack(&mut s.balls, 300.0, 1059.0, wkey(5), &TALL);
+    stack(&mut s.balls, 1600.0, 359.0, wkey(6), &TALL);
+    s.step(1);
+    assert_eq!(s.snowmen().len(), 4);
+    // the windows are still where they were for a moment
+    let small = |list: Vec<Surface>| screen_at(0.0, 1000.0, 700.0, list);
+    let dock = || Surface::new(SurfaceId::Dock, Frame::new(600.0, 0.0, 300.0, 40.0));
+    s.show(&[small(vec![dock(), window(5, 200.0, 1000.0, 300.0, 40.0)])]);
+    s.step(5);
+    s.show(&[small(vec![dock(), window(5, 200.0, 600.0, 300.0, 40.0)])]);
+    s.step(400);
+    let men = s.snowmen();
+    assert_eq!(men.len(), 4, "{men:?}");
+    assert!(men.iter().all(|m| m.2 >= 20.0 && m.2 <= 980.0));
+    // a snowman moved to where the dock is stands on it
+    for (_, key, x) in men {
+        assert_eq!(key, if (600.0..=900.0).contains(&x) { dkey() } else { gkey() });
+    }
+    assert_eq!(s.balls.save_json().unwrap().as_array().unwrap().len(), 4);
+}
+
+#[test]
+fn a_window_that_leaves_with_its_screen_drops_the_snowman_softly() {
+    // the window goes first, then the screen list changes, then it goes for good
+    let high = || window(5, 200.0, 560.0, 300.0, 40.0);
+    let two = |list| [screen_at(0.0, 1000.0, 700.0, list), screen_at(1000.0, 1000.0, 700.0, vec![])];
+    let mut s = Sim::screens(&two(vec![high()]));
+    stack(&mut s.balls, 300.0, 619.0, wkey(5), &TALL);
+    let below = stack(&mut s.balls, 300.0, 24.0, gkey(), &TALL)[0];
+    s.step(1);
+    s.show(&two(vec![high()])[..1]);
+    s.step(10);
+    s.show(&two(vec![])[..1]);
+    s.step(400);
+    let men = s.snowmen();
+    assert_eq!(men.len(), 2, "neither broken nor stacked on the other");
+    assert!(men.iter().any(|m| m.0 == below));
+    assert!((men[0].2 - men[1].2).abs() > 37.0, "{men:?}");
+    // without a screen change a hard fall still breaks
+    let mut s = Sim::screens(&two(vec![high()]));
+    stack(&mut s.balls, 300.0, 619.0, wkey(5), &TALL);
+    s.step(1);
+    s.show(&two(vec![]));
+    s.step(400);
+    assert!(s.snowmen().is_empty());
+}
+
+#[test]
+fn an_empty_screen_list_holds_everything() {
+    let mut s = Sim::pair();
+    let right = key_at(1000.0, SurfaceId::Ground);
+    stack(&mut s.balls, 1500.0, 24.0, right, &TALL);
+    let loose = s.put(400.0, 14.0, 10.0, Support::Ledge(gkey()));
+    // one in the air (let go by the train, say)
+    let air = stack(&mut s.balls, 700.0, 300.0, gkey(), &TALL)[0];
+    let k = s.balls.idx(air).unwrap();
+    s.balls.list[k].support = Support::Air;
+    s.step(1);
+    s.show(&[]);
+    s.step(600);
+    assert_eq!(s.balls.count(), 7);
+    assert!(s.balls.save_json().is_none(), "nothing is written meanwhile");
+    assert!(s.out.is_empty());
+    s.show(&[screen_at(0.0, 1000.0, 700.0, vec![])]);
+    s.step(400);
+    let men = s.snowmen();
+    assert_eq!(men.len(), 2);
+    assert!(men.iter().any(|m| m.2 == 980.0) && men.iter().any(|m| m.2 == 700.0), "{men:?}");
+    assert_eq!(s.ball(loose).c.x, 400.0);
+}
+
+#[test]
+fn a_dragged_snowman_survives_its_screen() {
+    for fast in [false, true] {
+        let mut s = Sim::pair();
+        let id = stack(&mut s.balls, 1500.0, 24.0, key_at(1000.0, SurfaceId::Ground), &TALL)[0];
+        s.ptr = ptr(1500.0, 24.0, true, Some(id));
+        s.step(1);
+        s.ptr = ptr(1510.0, 200.0, true, None);
+        s.step(1);
+        assert!(s.balls.dragging());
+        s.show(&[screen_at(0.0, 1000.0, 700.0, vec![])]);
+        s.step(20);
+        assert!(s.balls.dragging(), "it stays in the hand");
+        s.ptr = ptr(if fast { 1700.0 } else { 1510.0 }, 200.0, true, None);
+        s.step(1);
+        // let go off every screen, even in a throw
+        s.ptr = ptr(1700.0, 200.0, false, None);
+        s.step(400);
+        let men = s.snowmen();
+        assert_eq!((men.len(), men[0].1, men[0].2), (1, gkey(), 980.0));
+    }
+}
+
+#[test]
+fn a_carried_snowman_survives_its_screen() {
+    let mut s = Sim::pair();
+    let id = stack(&mut s.balls, 1500.0, 24.0, key_at(1000.0, SurfaceId::Ground), &TALL)[0];
+    let at = Some(Vec2::new(1800.0, 46.0));
+    s.balls.carry(id, at);
+    s.step(1);
+    s.show(&[screen_at(0.0, 1000.0, 700.0, vec![])]);
+    s.step(5);
+    assert_eq!(s.balls.standing_snowmen(), vec![], "still carried");
+    s.balls.carry(id, None);
+    s.step(400);
+    assert_eq!(s.snowmen(), vec![(id, gkey(), 980.0)]);
+}
+
+#[test]
+fn a_full_floor_and_a_dismantled_snowman() {
+    // no free spot: the edge is still better than nowhere
+    let mut s = Sim::pair();
+    let id = stack(&mut s.balls, 1500.0, 24.0, key_at(1000.0, SurfaceId::Ground), &TALL)[0];
+    s.step(1);
+    let small = || screen_at(0.0, 70.0, 700.0, vec![]);
+    s.show(&[small()]);
+    s.balls.sync(&s.ledges);
+    let there = stack(&mut s.balls, 35.0, 24.0, gkey(), &TALL)[0];
+    s.balls.rescue(DT);
+    assert_eq!(s.ball(id).c.x, 50.0);
+    // two balls are no snowman: they fall off as before
+    let k = s.balls.idx(there).unwrap();
+    s.balls.list[k].uprooted = true;
+    s.balls.list[k].support = Support::Air;
+    s.balls.list[k].c.x = -500.0;
+    let head = s.balls.stack(k)[2];
+    s.balls.list[head].gone = true;
+    s.step(60);
+    assert!(s.balls.idx(there).is_none());
+}
+
+#[test]
+fn restore_puts_displaced_snowmen_beside_each_other() {
+    let snowman = |x: f64, at: f64| {
+        let mut rec = one(0, 0, "", 0.0, 0.0, x)[0].clone();
+        rec["ScreenX"] = json!(at);
+        rec["Radii"] = json!(TALL);
+        rec
+    };
+    // screen 1000..2000 is gone; the nearest one is not the first
+    let mut s = Sim::screens(&[screen_at(-3000.0, 1000.0, 700.0, vec![]), screen_at(0.0, 1000.0, 700.0, vec![])]);
+    s.balls.restore(&json!([snowman(1200.0, 1000.0), snowman(1300.0, 1000.0), snowman(975.0, 0.0)]), s.now);
+    s.step(600);
+    let men = s.snowmen();
+    assert_eq!(men.len(), 3);
+    assert!(men.iter().all(|m| m.1 == gkey() && m.2 > 850.0), "{men:?}");
+    assert!(men.iter().any(|m| m.2 == 975.0));
+}
+
+#[test]
+fn restore_never_stacks_snowmen_into_one_spot() {
+    // near the edge, two in one spot would push each other off the floor
+    let snowman = |place: i64, x: f64, screen_y: f64| {
+        let mut rec = one(place, 0, "", 0.0, 0.0, x)[0].clone();
+        rec["ScreenY"] = json!(screen_y);
+        rec["Radii"] = json!([30.0, 22.0, 15.0]);
+        rec
+    };
+    for x in [995.0, 985.0, 500.0] {
+        // one from a screen above that is gone, one from a dock that is gone
+        for other in [snowman(0, x, 700.0), snowman(1, x, 0.0)] {
+            for list in [json!([snowman(0, x, 0.0), other]), json!([other, snowman(0, x, 0.0)])] {
+                let mut s = Sim::screens(&[screen_at(0.0, 1000.0, 700.0, vec![])]);
+                s.balls.restore(&list, s.now);
+                s.step(1800);
+                let men = s.snowmen();
+                assert_eq!(men.len(), 2, "{x} {list}");
+                assert!((men[0].2 - men[1].2).abs() >= 60.0, "{men:?}");
+                assert!(men.iter().any(|m| m.2 == x), "the one at home stays: {men:?}");
+            }
+        }
+    }
+}

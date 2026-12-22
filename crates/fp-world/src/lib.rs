@@ -172,6 +172,10 @@ pub struct World {
     on: bool,
     started: bool,
     paused: bool,
+    /// The weather to show is not decided yet (no forecast received).
+    pending: bool,
+    /// Snowmen are kept for a pending weather that has not been settled.
+    held: bool,
     snowballs: bool,
     last: Option<f64>,
     snaps: Vec<ScreenSnap>,
@@ -194,6 +198,8 @@ pub struct World {
     riders: Vec<Rider>,
     /// The train station bubble should be on screen.
     station_open: bool,
+    /// Queued deliveries when the train was loaded.
+    queued: usize,
 }
 
 impl World {
@@ -210,6 +216,8 @@ impl World {
             on: false,
             started: false,
             paused: false,
+            pending: false,
+            held: false,
             snowballs: settings.snowballs,
             last: None,
             snaps: Vec::new(),
@@ -229,6 +237,7 @@ impl World {
             decor_frames: Vec::new(),
             riders: Vec::new(),
             station_open: false,
+            queued: 0,
         }
     }
 
@@ -237,6 +246,13 @@ impl World {
     /// resumes. Set before the step that sees the weather change.
     pub fn set_paused_for_battery(&mut self, paused: bool) {
         self.paused = paused;
+    }
+
+    /// The weather to show is not decided yet (`Weathers::weather_pending`):
+    /// standing snowmen are kept until it is, then they come back with snow
+    /// or are forgotten. Set before the step that sees the weather change.
+    pub fn set_weather_pending(&mut self, pending: bool) {
+        self.pending = pending;
     }
 
     /// Tree whose style card should be open (close the window when this
@@ -366,6 +382,7 @@ impl World {
         if !self.started || input.snowing != self.on {
             self.run(input.snowing, now, out);
         }
+        self.settle_snowmen(out);
         self.decor_step(input, dt, out);
         if self.on {
             self.world_step(input, dt, out);
@@ -427,6 +444,17 @@ impl World {
         self.snowballs = s.snowballs;
     }
 
+    /// Snowmen held for a pending weather are forgotten once it is known not
+    /// to be snow (a battery pause still keeps them).
+    fn settle_snowmen(&mut self, out: &mut WorldOutput) {
+        if self.on || self.pending {
+            self.held = !self.on;
+        } else if self.held && !self.paused {
+            self.held = false;
+            self.put(out, KEY_SNOWMEN, Value::Array(Vec::new()));
+        }
+    }
+
     /// `Run(on)`: stop everything, then start it again when snow is shown.
     fn run(&mut self, on: bool, now: f64, out: &mut WorldOutput) {
         let was_on = self.on;
@@ -445,8 +473,9 @@ impl World {
             if let Some(v) = self.grove.stop() {
                 self.put(out, KEY_TREES, v);
             }
-            // Battery pause keeps the snowmen for the resume.
-            if self.paused
+            // Battery pause keeps the snowmen for the resume, a pending
+            // weather until it is known.
+            if (self.paused || self.pending)
                 && let Some(v) = self.balls.save_json()
             {
                 self.put(out, KEY_SNOWMEN, v);
@@ -454,7 +483,7 @@ impl World {
         }
         if !on {
             self.plant = None;
-            if !self.paused {
+            if !self.paused && !self.pending {
                 self.put(out, KEY_SNOWMEN, Value::Array(Vec::new()));
             }
         }
@@ -806,6 +835,7 @@ impl World {
         if cargo.is_empty() {
             return;
         }
+        self.queued = self.queue_len();
         self.visitors.load(cargo.clone());
         if let Some(p) = self.visitors.carry_point() {
             self.board(&cargo, p);
@@ -843,9 +873,17 @@ impl World {
         }
     }
 
+    /// Deliveries waiting in the train queue.
+    fn queue_len(&self) -> usize {
+        self.visitors.save_json().get("trainQueue").and_then(Value::as_array).map_or(0, Vec::len)
+    }
+
+    /// The train left: copies vanish, unless its screen went away before the
+    /// cargo was queued; then the copy is all that is left and is let go.
     fn release_riders(&mut self) {
+        let queued = self.queue_len() > self.queued;
         for r in std::mem::take(&mut self.riders) {
-            if r.boarded {
+            if r.boarded && queued {
                 self.vanish(r.pick);
             } else {
                 self.carry(r.pick, None);

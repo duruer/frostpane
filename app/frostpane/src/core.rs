@@ -325,6 +325,13 @@ fn decor_menu_with(
         .then_some(Command::RemoveDecoration(id))
 }
 
+/// Why the world may see no snow without the snowmen being over: a battery
+/// pause, or a weather that is not known yet.
+fn tell_weather(world: &mut World, weathers: &Weathers) {
+    world.set_paused_for_battery(weathers.paused_for_battery());
+    world.set_weather_pending(weathers.weather_pending());
+}
+
 fn publish_screens(feed: &SnowFeed, screens: &[ScreenSnap]) {
     if log::log_enabled!(target: "frostpane::ledges", log::Level::Debug) {
         for s in screens {
@@ -970,7 +977,7 @@ impl Core {
             right_down: self.platform.right_button_down(),
             hot: self.hot,
         };
-        self.world.set_paused_for_battery(self.weathers.paused_for_battery());
+        tell_weather(&mut self.world, &self.weathers);
         // The quote deck follows the language the cards are shown in: with no
         // saved choice that is the startup language, not English.
         let fill_lang = self.weathers.settings.language.is_none();
@@ -2393,6 +2400,71 @@ mod tests {
         assert_eq!(balls.len(), 1);
         let b = balls[0];
         assert!(b.min_y() < 48.0 && b.min_y() > 40.0 && b.max_y() > 60.0, "{b:?}");
+    }
+
+    #[test]
+    fn snowmen_outlast_an_unknown_weather() {
+        use fp_core::settings::Outside;
+        let (layout, snaps) = taskbar_screen();
+        let sky = |weather| Outside { weather, heavy: false, lightning: false };
+        // Runs one second and returns (balls standing, last saved list length).
+        let run = |world: &mut World, feed: &SnowFeed, w: &Weathers, now: &mut f64| {
+            let mut out = WorldOutput::default();
+            for _ in 0..60 {
+                *now += 1.0 / 60.0;
+                publish_screens(feed, &snaps);
+                tell_weather(world, w);
+                let input = WorldInput {
+                    now: *now,
+                    wall: july(),
+                    pointer: PointerInput::default(),
+                    settings: &w.settings,
+                    layout: &layout,
+                    snowing: w.shown_weather() == Some(EffectKind::Snow),
+                    main_screen: None,
+                    picker: None,
+                    windows: &[],
+                };
+                world.step(&input, &mut out);
+            }
+            let balls = out.sprites.iter().filter(|s| s.key.owner_byte() == Owner::Ball as u8).count();
+            let saved = out.prefs.iter().rev().find(|(k, _)| *k == "standingSnowmen");
+            (balls, saved.map(|(_, v)| v.as_array().unwrap().len()))
+        };
+        let start = || {
+            let mut m = serde_json::Map::new();
+            m.insert("matchWeather".into(), true.into());
+            m.insert("standingSnowmen".into(), serde_json::json!([{"Across": 700.0, "Radii": [26.0, 19.0, 13.0]}]));
+            let feed = Arc::new(SnowFeed::new());
+            (World::new(feed.clone(), &m, 7), feed, Weathers::new(Settings::from_map(&m).0, false), 10.0)
+        };
+        let (mut world, feed, mut w, mut now) = start();
+        assert_eq!(run(&mut world, &feed, &w, &mut now), (0, None));
+        w.set_outside(sky(Some(EffectKind::Snow)));
+        assert_eq!(run(&mut world, &feed, &w, &mut now).0, 3);
+        // off, and on again
+        for on in [false, true] {
+            w.set_match_weather(on);
+            assert_ne!(run(&mut world, &feed, &w, &mut now), (0, Some(0)));
+        }
+        w.set_outside(sky(Some(EffectKind::Snow)));
+        assert_eq!(run(&mut world, &feed, &w, &mut now).0, 3);
+        // from a snow picked by hand to the mode
+        w.set_weather(Some(EffectKind::Snow));
+        assert_eq!(run(&mut world, &feed, &w, &mut now).0, 3);
+        w.set_match_weather(true);
+        assert_ne!(run(&mut world, &feed, &w, &mut now), (0, Some(0)));
+        w.set_outside(sky(Some(EffectKind::Snow)));
+        assert_eq!(run(&mut world, &feed, &w, &mut now).0, 3);
+        // a weather picked by hand forgets them at once
+        w.set_weather(None);
+        w.set_weather(Some(EffectKind::Rain));
+        assert_eq!(run(&mut world, &feed, &w, &mut now), (0, Some(0)));
+        // so does a first forecast of a clear sky
+        let (mut world, feed, mut w, mut now) = start();
+        assert_eq!(run(&mut world, &feed, &w, &mut now), (0, None));
+        w.set_outside(sky(None));
+        assert_eq!(run(&mut world, &feed, &w, &mut now), (0, Some(0)));
     }
 
     #[test]

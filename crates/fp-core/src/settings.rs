@@ -299,6 +299,11 @@ pub struct Weathers {
     pub outside: Option<EffectKind>,
     pub outside_heavy: bool,
     pub outside_lightning: bool,
+    /// A forecast arrived since the mode was turned on (`outside` is also
+    /// `None` for a known clear sky).
+    pub outside_known: bool,
+    /// Match weather was turned off and no other weather was chosen since.
+    match_left: bool,
     pub random_pick: Option<EffectKind>,
     pub season_pick: Option<EffectKind>,
     pub on_battery: bool,
@@ -333,6 +338,13 @@ impl Weathers {
         } else {
             s.weather
         }
+    }
+
+    /// True while the weather to show is undecided: the mode still waits for
+    /// its first forecast, or it was turned off with nothing in its place.
+    /// Snowmen are kept meanwhile.
+    pub fn weather_pending(&self) -> bool {
+        if self.settings.match_weather { !self.outside_known } else { self.match_left }
     }
 
     /// Snow amount multiplier: 2.5 for heavy snow, else 1.
@@ -406,6 +418,7 @@ impl Weathers {
 
     fn apply_weather(&mut self, w: Option<EffectKind>) {
         self.settings.weather = w;
+        self.match_left = false;
         if w.is_some() {
             self.apply_match_weather(false);
             self.apply_random(false);
@@ -423,6 +436,7 @@ impl Weathers {
         } else {
             self.outside_heavy = false;
             self.outside_lightning = false;
+            self.outside_known = false;
             self.outside = None;
         }
     }
@@ -433,6 +447,8 @@ impl Weathers {
             self.settings.weather = None;
             self.settings.heavy_snow = false;
             self.settings.match_weather = false;
+            self.match_left = false;
+            self.outside_known = false;
             self.outside = None;
             self.outside_heavy = false;
             self.outside_lightning = false;
@@ -449,6 +465,8 @@ impl Weathers {
             self.settings.weather = None;
             self.settings.heavy_snow = false;
             self.settings.match_weather = false;
+            self.match_left = false;
+            self.outside_known = false;
             self.outside = None;
             self.outside_heavy = false;
             self.outside_lightning = false;
@@ -460,7 +478,10 @@ impl Weathers {
     }
 
     pub fn set_match_weather(&mut self, on: bool) -> Changes {
-        self.edit(|me| me.apply_match_weather(on))
+        self.edit(|me| {
+            me.match_left = !on && (me.settings.match_weather || me.match_left);
+            me.apply_match_weather(on);
+        })
     }
 
     pub fn set_random_weather(&mut self, on: bool) -> Changes {
@@ -487,6 +508,7 @@ impl Weathers {
     pub fn turn_off(&mut self) -> Changes {
         self.edit(|me| {
             me.settings.weather = None;
+            me.match_left = false;
             me.apply_match_weather(false);
             me.apply_random(false);
             me.apply_season(false);
@@ -501,6 +523,7 @@ impl Weathers {
                 me.outside_heavy = o.heavy;
                 me.outside_lightning = o.lightning;
                 me.outside = o.weather;
+                me.outside_known = true;
             }
         })
     }
@@ -762,6 +785,54 @@ mod tests {
         let c = w.turn_off();
         assert!(c.contains(Changes::MATCH_WEATHER | Changes::WEATHER_ON));
         assert!(!w.weather_on());
+    }
+
+    #[test]
+    fn weather_is_pending_until_the_first_forecast() {
+        let rain = Outside { weather: Some(EffectKind::Rain), heavy: false, lightning: false };
+        let clear = Outside { weather: None, ..rain };
+        // the mode was on in the saved settings
+        let mut w = Weathers::new(Settings { match_weather: true, ..Settings::default() }, false);
+        assert!(w.weather_pending());
+        w.set_outside(clear);
+        assert!(!w.weather_pending() && w.shown_weather().is_none(), "a clear sky is known");
+        // already on: the forecast stays
+        w.set_match_weather(true);
+        assert!(!w.weather_pending());
+        // off and on again waits for a new one, also in between
+        w.set_match_weather(false);
+        assert!(w.weather_pending());
+        w.set_match_weather(false);
+        assert!(w.weather_pending());
+        w.set_match_weather(true);
+        assert!(w.weather_pending());
+        w.set_outside(rain);
+        assert!(!w.weather_pending());
+        // every other choice settles it
+        let picks: [fn(&mut Weathers) -> Changes; 5] = [
+            |w| w.set_weather(None),
+            |w| w.set_weather(Some(EffectKind::Snow)),
+            |w| w.set_random_weather(true),
+            |w| w.set_match_season(true),
+            |w| w.turn_off(),
+        ];
+        for pick in picks {
+            w.set_match_weather(true);
+            w.set_match_weather(false);
+            assert!(w.weather_pending());
+            pick(&mut w);
+            assert!(!w.weather_pending());
+            // a mode that was not on leaves nothing to wait for
+            w.set_match_weather(false);
+            assert!(!w.weather_pending());
+        }
+        // modes switch match weather off themselves
+        for pick in [Weathers::set_random_weather, Weathers::set_match_season] {
+            w.set_match_weather(true);
+            w.set_outside(rain);
+            pick(&mut w, true);
+            assert!(!w.weather_pending() && !w.outside_known);
+        }
     }
 
     #[test]

@@ -59,6 +59,9 @@ const GIVE_UP: f64 = 180.0;
 const PRESS_MOVE: f64 = 4.0;
 const REDRAW_RADIUS: f64 = 0.5;
 const REDRAW_ANGLE: f64 = 0.15;
+/// How long after a screen change snowmen are looked after: windows follow
+/// the screens a little later.
+const SETTLE: f64 = 3.0;
 const CARRY_DECAY: f64 = 0.9;
 const CARRY_SNAP: f64 = 0.2;
 
@@ -110,6 +113,9 @@ struct Ball {
     decor_look: Look,
     carried: bool,
     thrown: bool,
+    /// Bottom of a snowman caught in a screen change: it lands softly and is
+    /// moved back on screen instead of getting lost.
+    uprooted: bool,
     /// Offset from the stack bottom while carried.
     offset: Vec2,
     /// Decaying visual shift while carried.
@@ -140,6 +146,7 @@ impl Ball {
             decor_look: Look::classic(),
             carried: false,
             thrown: false,
+            uprooted: false,
             offset: Vec2::ZERO,
             shift: Vec2::ZERO,
             drawn: Drawn { r, angle: 0.0, decor: Decor::Plain, look: Look::classic() },
@@ -187,6 +194,8 @@ pub struct Balls {
     last_bring: f64,
     snap: Vec<Ledge>,
     screens: Vec<Screen>,
+    /// Seconds left of [`SETTLE`].
+    settle: f64,
     snap_gen: u64,
     last_save: Option<f64>,
     force_save: bool,
@@ -210,6 +219,7 @@ impl Default for Balls {
             last_bring: f64::NEG_INFINITY,
             snap: Vec::new(),
             screens: Vec::new(),
+            settle: 0.0,
             snap_gen: 0,
             last_save: None,
             force_save: false,
@@ -300,8 +310,97 @@ impl Balls {
         if ledges.generation() != self.snap_gen {
             self.snap_gen = ledges.generation();
             self.snap = ledges.all().to_vec();
+            let frames = |s: &[Screen]| s.iter().map(|s| s.frame).collect::<Vec<_>>();
+            if frames(&self.screens) != frames(ledges.screens()) {
+                self.settle = SETTLE;
+                for i in 0..self.list.len() {
+                    self.list[i].uprooted |= self.is_snowman(i);
+                }
+            }
             self.screens = ledges.screens().to_vec();
         }
+    }
+
+    /// `true` when ball `i` is the bottom of a stack of three or more.
+    fn is_snowman(&self, i: usize) -> bool {
+        !self.list[i].gone && !matches!(self.list[i].support, Support::Ball(_)) && self.stack(i).len() >= 3
+    }
+
+    // ---- screen changes ----
+
+    /// Moves snowmen that a screen change left off every screen onto the
+    /// floor of the nearest one. Held ones wait until they are let go.
+    fn rescue(&mut self, dt: f64) {
+        if self.screens.is_empty() {
+            return;
+        }
+        self.settle = (self.settle - dt).max(0.0);
+        for i in 0..self.list.len() {
+            let b = &self.list[i];
+            if !b.uprooted || b.carried || self.drag.is_some_and(|d| d.id == b.id) {
+                continue;
+            }
+            let (c, r, standing) = (b.c, b.r, matches!(b.support, Support::Ledge(_)));
+            let on = |f: Frame| c.x >= f.min_x() && c.x <= f.max_x() && c.y >= f.min_y() - r && c.y <= f.max_y() + r;
+            let snowman = self.is_snowman(i);
+            if snowman && !self.screens.iter().any(|s| on(s.frame)) {
+                self.rehome(i);
+            } else if !snowman || (standing && self.settle == 0.0) {
+                self.list[i].uprooted = false;
+            }
+        }
+    }
+
+    /// Stands snowman `i` on the floor of the nearest screen: the dock where
+    /// there is one, else the ground.
+    fn rehome(&mut self, i: usize) {
+        let Some(ground) = self.nearest_ground(self.list[i].c).map(|k| self.snap[k].clone()) else { return };
+        let stack = self.stack(i);
+        let half = self.widest(&stack);
+        self.list[i].support = Support::Air;
+        let x = self.free_x(&ground, self.list[i].c.x, half);
+        let dock = self.snap.iter().find(|l| l.key == LedgeKey::new(ground.key.origin, SurfaceId::Dock) && l.spans(x));
+        let floor = dock.unwrap_or(&ground);
+        let (key, top) = (floor.key, floor.top);
+        let shift = Vec2::new(x, top - 1.0 + self.list[i].r) - self.list[i].c;
+        for &k in &stack {
+            self.list[k].c = self.list[k].c + shift;
+            self.list[k].v = Vec2::ZERO;
+        }
+        if self.pressed.is_some_and(|(id, _)| stack.iter().any(|&k| self.list[k].id == id)) {
+            self.pressed = None;
+        }
+        let b = &mut self.list[i];
+        b.support = Support::Ledge(key);
+        b.riding = None;
+        b.air = None;
+        b.thrown = false;
+        self.force_save = true;
+    }
+
+    fn widest(&self, stack: &[usize]) -> f64 {
+        stack.iter().map(|&k| self.list[k].r).fold(0.0, f64::max)
+    }
+
+    /// The spot on `ledge` nearest to `x` where a snowman of half width
+    /// `half` fits on screen and beside the stacks already there.
+    fn free_x(&self, ledge: &Ledge, x: f64, half: f64) -> f64 {
+        let mid = (ledge.min_x + ledge.max_x) / 2.0;
+        let (lo, hi) = ((ledge.min_x + half).min(mid), (ledge.max_x - half).max(mid));
+        let x = x.max(lo).min(hi);
+        let floor = |k: LedgeKey| !matches!(k.id, SurfaceId::Window(_));
+        let beside = |k: LedgeKey| k == ledge.key || (k.origin == ledge.key.origin && floor(k) && floor(ledge.key));
+        // Taken centres, each with the distance to keep from it.
+        let mut taken = Vec::new();
+        for (i, b) in self.list.iter().enumerate().filter(|(_, b)| !b.gone) {
+            if matches!(b.support, Support::Ledge(k) if beside(k)) && self.has_rider(b.id) {
+                taken.push((b.c.x, half + self.widest(&self.stack(i))));
+            }
+        }
+        let free = |x: f64| x >= lo && x <= hi && taken.iter().all(|&(t, gap)| (t - x).abs() >= gap);
+        let sides = taken.iter().flat_map(|&(t, gap)| [t - gap - 1.0, t + gap + 1.0]);
+        let spots = std::iter::once(x).chain(sides).filter(|&s| free(s));
+        spots.min_by(|a, b| (a - x).abs().total_cmp(&(b - x).abs())).unwrap_or(x)
     }
 
     // ---- gathering (3.2) ----
@@ -441,6 +540,7 @@ impl Balls {
         self.last_save = None;
         self.snap.clear();
         self.screens.clear();
+        self.settle = 0.0;
         self.snap_gen = 0;
         self.prev_pos = None;
         self.pointer_v = Vec2::ZERO;
@@ -483,12 +583,18 @@ impl Balls {
 
     /// `Breaks` (3.5E): clears `thrown`, smashes the stack on a hard impact.
     fn breaks(&mut self, i: usize, speed: f64, out: &mut Vec<BallEvent>) -> bool {
+        let soft = self.lands_softly(i);
         self.list[i].thrown = false;
-        let hard = speed * speed / 5000.0 >= BREAK_ENERGY;
+        let hard = !soft && speed * speed / 5000.0 >= BREAK_ENERGY;
         if hard {
             self.smash_stack(i, out);
         }
         hard
+    }
+
+    /// A snowman that lost its support to a screen change, not to a throw.
+    fn lands_softly(&self, i: usize) -> bool {
+        self.list[i].uprooted && !self.list[i].thrown
     }
 
     // ---- the step ----
@@ -501,6 +607,7 @@ impl Balls {
         }
         let dt = dt.min(MAX_DT);
         self.sync(ledges);
+        self.rescue(dt);
         self.bring_back(now);
         self.read_pointer(dt, pointer);
         self.buttons(pointer, out);
@@ -634,6 +741,11 @@ impl Balls {
         let id = self.list[i].id;
         if let Some(drag) = self.drag.filter(|d| d.id == id) {
             self.advance_dragged(i, dt, drag, pointer);
+            return;
+        }
+        // No screens known (yet): what stood stays where it was.
+        let stood = self.list[i].uprooted || matches!(self.list[i].support, Support::Ledge(_));
+        if stood && ledges.screens().is_empty() {
             return;
         }
         match self.list[i].support {
@@ -806,7 +918,9 @@ impl Balls {
                 return;
             }
         }
-        for k in 0..self.list.len() {
+        // An uprooted snowman does not land on (and merge with) another one.
+        let others = if self.lands_softly(i) { 0 } else { self.list.len() };
+        for k in 0..others {
             // Side pushes move this ball, so later checks read it afresh.
             let (c, v) = (self.list[i].c, self.list[i].v);
             let o = &self.list[k];
@@ -861,7 +975,7 @@ impl Balls {
             return;
         }
         let inside = ledges.screens().iter().any(|s| s.frame.inset(-r, -r).contains(c));
-        if !ledges.screens().is_empty() && !inside {
+        if !ledges.screens().is_empty() && !inside && !self.list[i].uprooted {
             self.list[i].gone = true;
         }
     }
@@ -1072,31 +1186,50 @@ impl Balls {
         self.last_bring = now;
         let waited = now - self.waiting_since;
         let mut keep = Vec::new();
+        // Snowmen that cannot return to their own spot: last, beside the others.
+        let mut displaced = Vec::new();
         for saved in std::mem::take(&mut self.waiting) {
             match self.place_for(&saved, waited) {
                 Some(k) => {
                     let ledge = self.snap[k].clone();
                     let x = if saved.place == Place::Window { saved.across + ledge.middle } else { saved.across };
-                    self.stand_up(&saved, x, &ledge);
+                    // On another floor than its own, its spot may be taken.
+                    let floor = if saved.place == Place::Dock { SurfaceId::Dock } else { SurfaceId::Ground };
+                    let moved = saved.place != Place::Window && ledge.key != LedgeKey::new(saved.screen, floor);
+                    if saved.radii.len() >= 3 && (moved || !ledge.spans(x)) {
+                        displaced.push((saved, x, ledge));
+                    } else {
+                        self.stand_up(&saved, x, &ledge);
+                    }
                 }
                 None if waited > GIVE_UP => {}
                 None => keep.push(saved),
             }
         }
+        for (saved, x, ledge) in displaced {
+            let half = saved.radii.iter().copied().fold(0.0, f64::max);
+            self.stand_up(&saved, self.free_x(&ledge, x, half), &ledge);
+        }
         self.waiting = keep;
     }
 
-    fn ground_index(&self, origin: Option<Vec2>) -> Option<usize> {
-        let fits = |l: &Ledge| l.key.id == SurfaceId::Ground && origin.is_none_or(|o| l.key.origin == o);
-        self.snap.iter().position(fits)
+    fn ground_index(&self, origin: Vec2) -> Option<usize> {
+        self.snap.iter().position(|l| l.key == LedgeKey::new(origin, SurfaceId::Ground))
+    }
+
+    /// The ground ledge of the screen nearest to `p`.
+    fn nearest_ground(&self, p: Vec2) -> Option<usize> {
+        let near = self.screens.iter().min_by(|a, b| a.frame.dist_sq(p).total_cmp(&b.frame.dist_sq(p)))?;
+        self.ground_index(near.frame.min())
     }
 
     fn place_for(&self, s: &Saved, waited: f64) -> Option<usize> {
+        let near = || self.nearest_ground(Vec2::new(s.across, s.screen.y));
         match s.place {
-            Place::Ground => self.ground_index(Some(s.screen)).or(self.ground_index(None)),
+            Place::Ground => self.ground_index(s.screen).or_else(near),
             Place::Dock => {
                 let dock = self.snap.iter().position(|l| l.key.id == SurfaceId::Dock && l.key.origin == s.screen);
-                dock.or(if waited > DOCK_PATIENCE { self.ground_index(None) } else { None })
+                dock.or(if waited > DOCK_PATIENCE { near() } else { None })
             }
             Place::Window => {
                 let exact = self.snap.iter().position(|l| l.key.id == SurfaceId::Window(s.id) && l.owner == s.owner);
