@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.3.1](https://github.com/duruer/frostpane/compare/v1.3.0...v1.3.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* keep snowmen while the weather is unknown and when a screen goes away ([e6e0039](https://github.com/duruer/frostpane/commit/e6e0039c4b757652c2356c3e394eb47e1d91adff))
+* **windows:** start on 32-bit Windows and without the VC++ runtime ([af6afc8](https://github.com/duruer/frostpane/commit/af6afc884a08cefa9464915e621a8885c41f66ef)), closes [#11071](https://github.com/duruer/frostpane/issues/11071)
+
 # [1.3.0](https://github.com/duruer/frostpane/compare/v1.2.0...v1.3.0) (2026-12-04)
 
 
