@@ -1,0 +1,6 @@
+# Link the C runtime statically on Windows: the release zips ship only
+# frostpane.exe, and a clean Windows has no VCRUNTIME140.dll.
+# A RUSTFLAGS environment variable replaces these flags; do not set one for
+# Windows builds (CI denies warnings with CARGO_BUILD_WARNINGS instead).
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

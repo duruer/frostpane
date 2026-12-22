@@ -7,6 +7,8 @@ Scripts live in `scripts/`; the CI release job calls them.
 | `scripts/package-macos.sh` | `frostpane-vX.Y.Z-macos-universal.dmg`, `.zip` (unsigned, ad-hoc signed universal `Frostpane.app`) |
 | `scripts/package-linux.sh [x64\|arm64]` | `frostpane-vX.Y.Z-linux-<arch>.tar.gz`, `.deb`, `.AppImage` |
 
+The Windows zips are made in `.github/workflows/release.yml`. They ship only the exe, so it must not need the Visual C++ runtime: `.cargo/config.toml` links it statically, and `scripts/check-windows-imports.ps1` fails the build if a `VCRUNTIME*` or `MSVCP*` import comes back.
+
 Files:
 
 - `macos/Info.plist`: bundle template (`@VERSION@` is filled in). `LSUIElement` makes it a menu bar agent with no Dock icon.

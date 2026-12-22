@@ -86,6 +86,12 @@ debug = true
 # egui-wgpu 0.37.0 with one change: on Windows, transparent viewports (the
 # cards) get a DirectComposition surface instead of an HWND swapchain, which
 # DXGI only offers with opaque alpha. See vendor/egui-wgpu/FROSTPANE.md.
+#
+# wgpu-hal 30.0.2 with one fix: DX12 pipeline streams are aligned to the
+# pointer size instead of 8 bytes, which made every render pipeline fail (and
+# the app panic at start) on 32-bit Windows. See vendor/wgpu-hal/FROSTPANE.md.
+# Drop this once a wgpu release with gfx-rs/wgpu PR #11071 is in use.
 [patch.crates-io]
 eframe = { path = "vendor/eframe" }
 egui-wgpu = { path = "vendor/egui-wgpu" }
+wgpu-hal = { path = "vendor/wgpu-hal" }

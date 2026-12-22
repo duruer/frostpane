@@ -10,7 +10,6 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  RUSTFLAGS: -D warnings
 
 jobs:
   check:
@@ -22,6 +21,10 @@ jobs:
         # on the more common runner.
         os: [windows-11-arm, windows-latest]
     runs-on: ${{ matrix.os }}
+    # Not RUSTFLAGS: it would replace the static CRT flags of
+    # .cargo/config.toml, and CI would test another linkage than releases.
+    env:
+      CARGO_BUILD_WARNINGS: deny
     steps:
       - uses: actions/checkout@v4
 
@@ -64,6 +67,9 @@ jobs:
           - target: aarch64-pc-windows-msvc
             os: windows-11-arm
     runs-on: ${{ matrix.os }}
+    # Not RUSTFLAGS, see above.
+    env:
+      CARGO_BUILD_WARNINGS: deny
     steps:
       - uses: actions/checkout@v4
 
@@ -80,6 +86,16 @@ jobs:
       - name: Build
         run: cargo build --release --locked --target ${{ matrix.target }} -p frostpane
 
+      - name: Check that no VC++ runtime DLL is needed
+        shell: pwsh
+        run: ./scripts/check-windows-imports.ps1 target/${{ matrix.target }}/release/frostpane.exe
+
+      # Runs the 32-bit GPU code (WARP when the runner has no GPU): building
+      # alone did not notice that every render pipeline failed on x86.
+      - name: Render offscreen (x86)
+        if: matrix.target == 'i686-pc-windows-msvc'
+        run: cargo run --release --locked --target ${{ matrix.target }} -p fp-overlay --example render_dump -- ${{ runner.temp }}/render 3
+
   # macOS and Linux: fmt (once), clippy, tests and a smoke run. The coverage
   # gate stays Windows-only (pure crates).
   check-unix:
@@ -89,6 +105,8 @@ jobs:
       matrix:
         os: [macos-latest, ubuntu-latest, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
+    env:
+      RUSTFLAGS: -D warnings
     steps:
       - uses: actions/checkout@v4
 

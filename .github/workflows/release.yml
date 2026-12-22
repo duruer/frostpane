@@ -177,6 +177,17 @@ jobs:
         if: matrix.kind == 'windows'
         run: cargo build --release --locked --target ${{ matrix.target }} -p frostpane
 
+      # The zip ships only the exe, so it must not need the VC++ runtime.
+      - name: Check that no VC++ runtime DLL is needed
+        if: matrix.kind == 'windows'
+        shell: pwsh
+        run: ./scripts/check-windows-imports.ps1 target/${{ matrix.target }}/release/frostpane.exe
+
+      # Runs the 32-bit GPU code (WARP when the runner has no GPU).
+      - name: Render offscreen (x86)
+        if: matrix.arch == 'x86'
+        run: cargo run --release --locked --target ${{ matrix.target }} -p fp-overlay --example render_dump -- ${{ runner.temp }}/render 3
+
       - name: Package
         if: matrix.kind == 'windows'
         shell: pwsh
