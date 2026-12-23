@@ -55,14 +55,16 @@ fn parse(bytes: &[u8]) -> Option<Map<String, Value>> {
 }
 
 /// Copies the unreadable content to `<file>.bad`. A file without any content
-/// never replaces an earlier copy, which may still hold real settings.
+/// never replaces an earlier copy, which may still hold real settings. When
+/// that name cannot be written (read-only), the copy is `<file>.bad2`.
 fn back_up(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
     let bad = beside(path, ".bad");
     let blank = bytes.iter().all(|b| *b == 0 || b.is_ascii_whitespace());
-    if !(blank && bad.exists()) {
-        replace(&bad, bytes)?;
+    if (blank && bad.exists()) || replace(&bad, bytes).is_ok() {
+        return Ok(bad);
     }
-    Ok(bad)
+    let second = beside(path, ".bad2");
+    replace(&second, bytes).map(|()| second)
 }
 
 impl Prefs {
@@ -272,9 +274,17 @@ mod tests {
     #[test]
     fn a_damaged_file_stays_when_no_copy_is_possible() {
         let dir = temp("nocopy");
-        // A folder where the copy should go.
+        // A folder where the copy should go: the second name is used.
         std::fs::create_dir_all(dir.join("settings.json.bad").join("inner")).unwrap();
         let f = dir.join("settings.json");
+        std::fs::write(&f, b"{first").unwrap();
+        let mut p = Prefs::load(&f);
+        assert!(p.problem().unwrap().contains("settings.json.bad2"));
+        p.set("a", Some(json!(1))).unwrap();
+        assert_eq!(std::fs::read(dir.join("settings.json.bad2")).unwrap(), b"{first");
+        // Neither name can be written.
+        std::fs::remove_file(dir.join("settings.json.bad2")).unwrap();
+        std::fs::create_dir_all(dir.join("settings.json.bad2").join("inner")).unwrap();
         std::fs::write(&f, b"{oops").unwrap();
         let mut p = Prefs::load(&f);
         assert!(p.problem().unwrap().contains("no copy possible"));
