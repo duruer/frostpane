@@ -2,7 +2,8 @@
 # End-to-end smoke of the Wayland backend on a headless sway (porting
 # design 5.3): floating foot windows moved with swaymsg (sway IPC source),
 # frostpane --seconds N, grim screenshots, then checks that frames were
-# presented and that snow shows up on the foot windows' top edges.
+# presented, that the falling snow moves over the whole height of the screen
+# and that snow shows up on the top edges of both foot windows.
 #
 # Usage: smoke-wayland.sh [path/to/frostpane] [seconds]
 # Needs: sway, swaymsg, foot, grim, python3, dbus-run-session, a Vulkan
@@ -147,10 +148,50 @@ sys.exit(0 if all(checks.values()) else 1)
 PY
 fi
 
+# Falling snow: compares two screenshots taken while nothing else on the
+# screen moves. Every horizontal eighth must have changed; a compositor that
+# misses our frames only repaints a part of the screen, or nothing.
+cat > "$tmp/falling.py" <<'PY'
+import sys
+
+def load(p):
+    d = open(p, 'rb').read(); parts, i = [], 0
+    while len(parts) < 4:
+        while d[i:i+1].isspace(): i += 1
+        j = i
+        while not d[j:j+1].isspace(): j += 1
+        parts.append(d[i:j]); i = j
+    return int(parts[1]), int(parts[2]), d[i+1:]
+w, h, a = load(sys.argv[1])
+_, _, b = load(sys.argv[2])
+row = w * 3
+def changed(y0, y1):
+    p, q = a[y0*row:y1*row], b[y0*row:y1*row]
+    return sum(1 for i in range(0, len(p), 3) if p[i:i+3] != q[i:i+3])
+bands = [changed(h * i // 8, h * (i + 1) // 8) for i in range(8)]
+print("falling snow, changed pixels per eighth from the top:", *bands)
+sys.exit(0 if min(bands) > 20 else 1)
+PY
+# A slow runner may present few frames: up to five looks at the same start.
+falling() {
+    grim -t ppm "$tmp/fall-1.ppm"
+    for _ in 1 2 3 4 5; do
+        sleep 0.4
+        grim -t ppm "$tmp/fall-2.ppm"
+        python3 "$tmp/falling.py" "$tmp/fall-1.ppm" "$tmp/fall-2.ppm" > "$tmp/falling.txt" && return 0
+    done
+    return 1
+}
+
 grim -t ppm "$tmp/before.ppm"
 "$bin" --quiet --seconds "$secs" >"$tmp/out.txt" 2>"$tmp/err.txt" &
 app=$!
 pids+=("$app")
+start=$SECONDS
+sleep_until() { # seconds since the app started
+    local d=$((start + $1 - SECONDS))
+    if [ "$d" -gt 0 ]; then sleep "$d"; fi
+}
 if [ -n "${FULLSCREEN:-}" ]; then
     # A fullscreen window occludes the panels (bottom layer in behind mode):
     # the app must keep running and exit on time.
@@ -163,10 +204,12 @@ if [ -n "${FULLSCREEN:-}" ]; then
     done > "$tmp/threads.txt"
     sleep 2.5
     swaymsg -q '[title="^fp1$"] fullscreen disable'
-    sleep $((secs > 14 ? secs - 12 : 1))
-else
-    sleep $((secs > 6 ? secs - 4 : secs / 2))
+    sleep 1
 fi
+sleep_until $((secs > 12 ? secs - 9 : secs / 4))
+fall_ok=1
+falling || fall_ok=0
+sleep_until $((secs > 6 ? secs - 4 : secs / 2))
 # Move one window during the run (drag synthesis + ledge rebuild).
 swaymsg -q '[title="^fp2$"] move position 720 330'
 sleep 1.5
@@ -188,6 +231,9 @@ panels="$(sed -n 's/.*, \([0-9][0-9]*\) overlay panel(s).*/\1/p' "$tmp/out.txt" 
 echo "panels=${panels:-?} frames=${frames:-?}"
 [ "${panels:-0}" -ge 1 ] || { echo "FAIL: no overlay panel"; tail -n 40 "$tmp/err.txt"; exit 1; }
 [ "${frames:-0}" -gt 0 ] || { echo "FAIL: no frames presented"; tail -n 40 "$tmp/err.txt"; exit 1; }
+
+cat "$tmp/falling.txt"
+[ "$fall_ok" = 1 ] || { echo "FAIL: falling snow does not move over the whole screen"; exit 1; }
 
 # Snow on the window tops: light pixels in the band right above each foot
 # window that were not there before the run.
@@ -225,6 +271,6 @@ def band(x0, x1, top):
 r1, r2 = band(120, 540, 220), band(720, 1080, 330)
 changed = sum(1 for i in range(0, len(a), 3) if a[i:i+3] != b[i:i+3])
 print(f"ledge pixels: fp1={r1} fp2={r2}; changed pixels overall={changed}")
-sys.exit(0 if (r1 > 20 or r2 > 20) else 1)
+sys.exit(0 if (r1 > 20 and r2 > 20) else 1)
 PY
 echo "PASS"

@@ -178,14 +178,21 @@ fn make_panel(shared: &Shared, instance: &wgpu::Instance, pixels: PixelRect) -> 
     wl.st.scale = s;
     let i = logic::output_for_pixels(&list, s, pixels).ok_or("no wl_output matches the panel's monitor")?;
     let (output, o) = &outs[i];
-    let sub_c = wl.st.subcompositor.as_ref().ok_or("compositor has no wl_subcompositor")?;
+    if wl.st.subcompositor.is_none() {
+        return Err("compositor has no wl_subcompositor".into());
+    }
     let surface = wl.st.compositor.create_surface(&wl.qh);
     let layer = wl.st.layer.create_layer_surface(&wl.qh, surface, Layer::Overlay, Some(NAMESPACE), Some(output));
-    let (sub, child) = sub_c.create_subsurface(layer.wl_surface().clone(), &wl.qh);
     setup_layer(&wl, &layer);
     layer.commit();
     let conf = wl.wait_configure(layer.wl_surface()).ok_or("layer surface was not configured")?;
     let size = (if conf.0 > 0 { conf.0 as i32 } else { o.w }, if conf.1 > 0 { conf.1 as i32 } else { o.h });
+    // Only after the first configure: wlroots 0.17 announces a subsurface once,
+    // on the next parent commit, and sway 1.9 starts to listen at the end of
+    // the layer surface's first commit. A subsurface made before that commit is
+    // never tracked, so its frames do not damage the output.
+    let sub_c = wl.st.subcompositor.as_ref().ok_or("compositor has no wl_subcompositor")?;
+    let (sub, child) = sub_c.create_subsurface(layer.wl_surface().clone(), &wl.qh);
     let parent_vp = wl.viewport(layer.wl_surface());
     let child_vp = wl.viewport(&child);
     sub.set_position(0, 0);
