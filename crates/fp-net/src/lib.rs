@@ -16,7 +16,6 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::thread::JoinHandle;
 use std::time::Duration;
 
 /// Request timeout (weather-sources 2.3, core-app 2.11: 20 s).
@@ -200,14 +199,13 @@ pub struct Reply {
     pub body: Result<String, String>,
 }
 
-/// One worker thread running requests in order. Dropping it stops the
-/// thread after the request in flight (at most [`TIMEOUT`]); requests still
-/// queued are skipped.
+/// One worker thread running requests in order. Dropping it does not wait:
+/// the thread ends by itself after the request in flight (at most
+/// [`TIMEOUT`]) or with the process. Requests still queued are skipped.
 pub struct Worker {
     tx: Option<Sender<Request>>,
     stop: Arc<AtomicBool>,
     rx: Receiver<Reply>,
-    handle: Option<JoinHandle<()>>,
 }
 
 impl Worker {
@@ -223,26 +221,25 @@ impl Worker {
         let (out, rx) = channel::<Reply>();
         let stop = Arc::new(AtomicBool::new(false));
         let stop2 = stop.clone();
-        let handle = std::thread::Builder::new()
-            .name("fp-net".into())
-            .spawn(move || {
-                for job in jobs {
-                    if stop2.load(Ordering::SeqCst) {
-                        break;
-                    }
-                    let body = fetch.get(&job.url);
-                    if let Err(e) = &body {
-                        log::warn!("GET {} failed: {e}", job.url);
-                    }
-                    if out.send(Reply { id: job.id, body }).is_err() {
-                        break;
-                    }
-                    wake();
+        let spawned = std::thread::Builder::new().name("fp-net".into()).spawn(move || {
+            for job in jobs {
+                if stop2.load(Ordering::SeqCst) {
+                    break;
                 }
-            })
-            .map_err(|e| log::warn!("fp-net worker spawn failed: {e}"))
-            .ok();
-        Self { tx: Some(tx), stop, rx, handle }
+                let body = fetch.get(&job.url);
+                if let Err(e) = &body {
+                    log::warn!("GET {} failed: {e}", job.url);
+                }
+                if out.send(Reply { id: job.id, body }).is_err() {
+                    break;
+                }
+                wake();
+            }
+        });
+        if let Err(e) = spawned {
+            log::warn!("fp-net worker spawn failed: {e}");
+        }
+        Self { tx: Some(tx), stop, rx }
     }
 
     /// Queue a GET. False if the worker is gone.
@@ -265,12 +262,10 @@ impl Worker {
 }
 
 impl Drop for Worker {
+    /// Quitting must not hang on a bad network, so the thread is not joined.
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         self.tx = None;
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
-        }
     }
 }
 
@@ -344,17 +339,18 @@ mod tests {
         for i in 2..10 {
             assert!(w.request(i, "queued"));
         }
-        // Wait until the first call is in flight, then release it from another
-        // thread shortly after drop has set the stop flag.
+        // Wait until the first call is in flight; it hangs until released.
         while calls.load(Ordering::SeqCst) == 0 {
             std::thread::yield_now();
         }
-        let t = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(100));
-            let _ = go.send(());
-        });
+        let start = std::time::Instant::now();
         drop(w);
-        t.join().unwrap();
+        assert!(start.elapsed() < Duration::from_secs(2), "drop waited for the request in flight");
+        go.send(()).unwrap();
+        // The thread drops its `Gate` when it ends.
+        while Arc::strong_count(&calls) > 1 {
+            std::thread::yield_now();
+        }
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
