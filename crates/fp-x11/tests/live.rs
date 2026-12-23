@@ -4,6 +4,7 @@
 #![cfg(target_os = "linux")]
 
 use fp_core::geom::PixelRect;
+use fp_platform::overlay::OverlayBackend;
 use fp_platform::sprites::Place;
 use fp_tracker::HookEvent;
 use std::sync::mpsc::{Receiver, channel};
@@ -76,6 +77,15 @@ fn ball() -> Pixmap {
     pm
 }
 
+/// Publishes `Xft/DPI` as an XSETTINGS manager with window `owner`.
+fn set_dpi(c: &XCBConnection, owner: Window, dpi: u32) {
+    let mut data = b"l\0\0\0\0\0\0\0\x01\0\0\0\0\0\x07\0Xft/DPI\0\0\0\0\0".to_vec();
+    data.extend((dpi * 1024).to_le_bytes());
+    let a = atom(c, "_XSETTINGS_SETTINGS");
+    c.change_property8(PropMode::REPLACE, owner, a, a, &data).unwrap();
+    c.flush().unwrap();
+}
+
 /// Lets the server handle what the backend connection sent (another client).
 fn settle() {
     std::thread::sleep(Duration::from_millis(100));
@@ -93,7 +103,16 @@ fn live_x11() {
     }
     let (c, screen) = XCBConnection::connect(None).unwrap();
     let root = c.setup().roots[screen].root;
+    // A settings manager runs, and `Xft.dpi` says something else.
+    let manager = c.generate_id().unwrap();
+    c.create_window(0, manager, root, 0, 0, 1, 1, 0, WindowClass::INPUT_ONLY, 0, &CreateWindowAux::new()).unwrap();
+    c.set_selection_owner(manager, atom(&c, &format!("_XSETTINGS_S{screen}")), x11rb::CURRENT_TIME).unwrap();
+    set_dpi(&c, manager, 144);
+    c.change_property8(PropMode::REPLACE, root, AtomEnum::RESOURCE_MANAGER, AtomEnum::STRING, b"Xft.dpi:\t96\n")
+        .unwrap();
+    c.sync().unwrap();
     let parts = fp_x11::backend(false);
+    let overlay = parts.overlay;
     let os = parts.services.clone();
     let mut sprites = parts.sprites;
     assert!(!parts.limits.no_overlay, "a compositor is expected");
@@ -102,6 +121,13 @@ fn live_x11() {
     let mons = os.monitors();
     assert!(!mons.is_empty());
     println!("monitors: {mons:?}");
+    assert_eq!(mons[0].scale, 1.5, "XSETTINGS wins over Xft.dpi, as in winit");
+    // Lets the watcher thread read the first value and select its events.
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!overlay.take_rescaled());
+    set_dpi(&c, manager, 192);
+    wait_for("the new scale", || overlay.take_rescaled());
+    assert_eq!(os.monitors()[0].scale, 2.0);
     let dock = client(&c, root, 0, 1040, 1000, 40, true);
     wait_for("dock shelf", || !os.taskbar_shelves().is_empty());
     let shelves = os.taskbar_shelves();

@@ -2,10 +2,11 @@
 //! with its own connection selects `SubstructureNotify | PropertyChange` on
 //! the root and `StructureNotify | PropertyChange` on every client, and turns
 //! what it sees into tracker hook events (through `fp_tracker::synth::HookSynth`
-//! for drags), display changes (RandR) and the rescale flag (`Xft.dpi`).
+//! for drags), display changes (RandR) and the rescale flag (the
+//! session's DPI).
 
 use crate::logic;
-use crate::x::{Atoms, frame_of};
+use crate::x::{Atoms, frame_of, session_dpi, xsettings_owner};
 use fp_core::geom::PixelRect;
 use fp_platform::SystemEvent;
 use fp_tracker::synth::HookSynth;
@@ -26,7 +27,7 @@ use x11rb::xcb_ffi::XCBConnection;
 static HOOK_TX: Mutex<Option<Sender<HookEvent>>> = Mutex::new(None);
 /// System events for the UI thread (drained by the platform).
 static SYSTEM: Mutex<Vec<SystemEvent>> = Mutex::new(Vec::new());
-/// `Xft.dpi` changed: the overlay must be rebuilt.
+/// The session's DPI (XSETTINGS or `Xft.dpi`) changed: the overlay must be rebuilt.
 pub static RESCALED: AtomicBool = AtomicBool::new(false);
 static START: Once = Once::new();
 
@@ -79,6 +80,8 @@ struct W {
     rects: HashMap<Window, PixelRect>,
     hidden: HashSet<Window>,
     synth: HookSynth,
+    /// The XSETTINGS selection and its window, when a manager runs.
+    xsettings: Option<(u32, Window)>,
     xft: Option<f64>,
     last_move: Option<Instant>,
     start: Instant,
@@ -97,6 +100,11 @@ fn run() -> Result<(), String> {
         let m = NotifyMask::SCREEN_CHANGE | NotifyMask::CRTC_CHANGE | NotifyMask::OUTPUT_CHANGE;
         let _ = conn.randr_select_input(root, m);
     }
+    let xsettings = xsettings_owner(&conn, screen);
+    if let Some((_, owner)) = xsettings {
+        let aux = ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE);
+        let _ = conn.change_window_attributes(owner, &aux);
+    }
     let mut w = W {
         conn,
         root,
@@ -106,6 +114,7 @@ fn run() -> Result<(), String> {
         rects: HashMap::new(),
         hidden: HashSet::new(),
         synth: HookSynth::new(),
+        xsettings,
         xft: None,
         last_move: None,
         start: Instant::now(),
@@ -148,13 +157,15 @@ impl W {
     }
 
     fn read_xft(&self) -> Option<f64> {
-        let r = self
-            .conn
-            .get_property(false, self.root, AtomEnum::RESOURCE_MANAGER, AtomEnum::ANY, 0, 1 << 20)
-            .ok()?
-            .reply()
-            .ok()?;
-        logic::xft_dpi(&String::from_utf8_lossy(&r.value))
+        session_dpi(&self.conn, self.xsettings.map(|x| x.0), self.a._XSETTINGS_SETTINGS)
+    }
+
+    fn check_xft(&mut self) {
+        let x = self.read_xft();
+        if x != self.xft {
+            self.xft = x;
+            RESCALED.store(true, Ordering::SeqCst);
+        }
     }
 
     fn hidden_now(&self, w: Window) -> bool {
@@ -278,11 +289,12 @@ impl W {
                 } else if e.atom == a._NET_CURRENT_DESKTOP {
                     send(HookEvent::Foreground);
                 } else if e.atom == u32::from(AtomEnum::RESOURCE_MANAGER) {
-                    let x = self.read_xft();
-                    if x != self.xft {
-                        self.xft = x;
-                        RESCALED.store(true, Ordering::SeqCst);
-                    }
+                    self.check_xft();
+                }
+            }
+            Event::PropertyNotify(e) if self.xsettings.is_some_and(|x| x.1 == e.window) => {
+                if e.atom == self.a._XSETTINGS_SETTINGS {
+                    self.check_xft();
                 }
             }
             Event::PropertyNotify(e) if self.clients.contains_key(&e.window) => {

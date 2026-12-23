@@ -41,6 +41,7 @@ x11rb::atom_manager! {
         _NET_WM_NAME,
         UTF8_STRING,
         WM_STATE,
+        _XSETTINGS_SETTINGS,
     }
 }
 
@@ -65,6 +66,7 @@ pub struct Xc {
     pub shape: bool,
     pub randr: bool,
     cm: u32,
+    xsettings: Option<u32>,
     names: Mutex<HashMap<u32, String>>,
     own: Mutex<Own>,
 }
@@ -128,6 +130,7 @@ impl Xc {
             use x11rb::protocol::shape::ConnectionExt as _;
             let _ = conn.shape_query_version().map(|c| c.reply());
         }
+        let xsettings = xsettings_owner(&conn, screen).map(|(selection, _)| selection);
         let _ = conn.flush();
         Ok(Xc {
             conn,
@@ -139,6 +142,7 @@ impl Xc {
             shape,
             randr,
             cm,
+            xsettings,
             names: Mutex::new(HashMap::new()),
             own: Mutex::new(Own::default()),
         })
@@ -164,11 +168,6 @@ impl Xc {
         let r = self.conn.get_property(false, w, atom, AtomEnum::ANY, 0, 4096).ok()?.reply().ok()?;
         let v: Vec<u32> = r.value32()?.collect();
         (!v.is_empty()).then_some(v)
-    }
-
-    pub fn prop_bytes(&self, w: Window, atom: impl Into<u32>) -> Option<Vec<u8>> {
-        let r = self.conn.get_property(false, w, atom.into(), AtomEnum::ANY, 0, 1 << 20).ok()?.reply().ok()?;
-        (r.format == 8 && !r.value.is_empty()).then_some(r.value)
     }
 
     /// Atom name, cached.
@@ -345,15 +344,10 @@ impl Xc {
             .collect()
     }
 
-    fn xft(&self) -> Option<f64> {
-        let raw = self.prop_bytes(self.root, AtomEnum::RESOURCE_MANAGER)?;
-        logic::xft_dpi(&String::from_utf8_lossy(&raw))
-    }
-
     /// RandR monitors with work areas and winit-compatible scales.
     pub fn monitors(&self) -> Vec<MonitorInfo> {
         let env = std::env::var("WINIT_X11_SCALE_FACTOR").ok();
-        let xft = self.xft();
+        let xft = session_dpi(&self.conn, self.xsettings, self.atoms._XSETTINGS_SETTINGS);
         let reserved = self.reserved();
         let mut raw: Vec<(String, PixelRect, bool, (u32, u32))> = Vec::new();
         if self.randr
@@ -482,6 +476,29 @@ impl Xc {
             c.change_property8(PropMode::REPLACE, w, AtomEnum::WM_CLASS, AtomEnum::STRING, b"frostpane\0Frostpane\0");
         let _ = c.change_property8(PropMode::REPLACE, w, a._NET_WM_NAME, a.UTF8_STRING, name.as_bytes());
     }
+}
+
+/// The XSETTINGS selection of `screen` and the window that owns it now.
+/// `None` without a settings manager. winit looks once, when it connects, and
+/// then never reads XSETTINGS in such a session; callers do the same.
+pub fn xsettings_owner(conn: &XCBConnection, screen: usize) -> Option<(u32, Window)> {
+    let selection = conn.intern_atom(false, format!("_XSETTINGS_S{screen}").as_bytes()).ok()?.reply().ok()?.atom;
+    let owner = conn.get_selection_owner(selection).ok()?.reply().ok()?.owner;
+    (owner != 0).then_some((selection, owner))
+}
+
+/// winit's `get_xft_dpi`: `Xft/DPI` of the XSETTINGS manager, else `Xft.dpi`
+/// of the X resources (the root property, else the user's resource files).
+pub fn session_dpi(conn: &XCBConnection, xsettings: Option<u32>, settings: u32) -> Option<f64> {
+    let managed = || {
+        let owner = conn.get_selection_owner(xsettings?).ok()?.reply().ok()?.owner;
+        let r = conn.get_property(false, owner, settings, settings, 0, 1 << 20).ok()?.reply().ok()?;
+        logic::xsettings_dpi(&r.value)
+    };
+    managed().or_else(|| {
+        let db = x11rb::resource_manager::new_from_default(conn).ok()?;
+        logic::xft_dpi(db.get_string("Xft.dpi", "")?)
+    })
 }
 
 /// The root child holding `w`, walking up at most 16 parents.

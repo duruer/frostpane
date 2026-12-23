@@ -325,12 +325,76 @@ pub fn shelves(reserved: &[(Edge, PixelRect)], monitors: &[PixelRect]) -> Vec<Pi
 
 // ---- monitors ------------------------------------------------------------
 
-/// `Xft.dpi` from the `RESOURCE_MANAGER` string.
-pub fn xft_dpi(resources: &str) -> Option<f64> {
-    resources.lines().find_map(|l| {
-        let (k, v) = l.split_once(':')?;
-        (k.trim() == "Xft.dpi").then(|| v.trim().parse::<f64>().ok()).flatten().filter(|d| d.is_finite() && *d > 0.0)
-    })
+/// The value of the `Xft.dpi` X resource.
+pub fn xft_dpi(value: &str) -> Option<f64> {
+    value.trim().parse::<f64>().ok().filter(|d| d.is_finite() && *d > 0.0)
+}
+
+/// Reads the `_XSETTINGS_SETTINGS` format; every read is `None` at the end
+/// of the data.
+struct Settings<'a> {
+    rest: &'a [u8],
+    big: bool,
+}
+
+impl<'a> Settings<'a> {
+    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+        let (part, rest) = self.rest.split_at_checked(n)?;
+        self.rest = rest;
+        Some(part)
+    }
+
+    /// An unsigned integer of `n` bytes in the data's byte order.
+    fn int(&mut self, n: usize) -> Option<u32> {
+        let b = self.take(n)?;
+        let add = |v: u32, b: &u8| v << 8 | u32::from(*b);
+        Some(if self.big { b.iter().fold(0, add) } else { b.iter().rev().fold(0, add) })
+    }
+
+    /// `n` bytes and the padding up to a multiple of four.
+    fn padded(&mut self, n: usize) -> Option<&'a [u8]> {
+        let part = self.take(n)?;
+        self.take(n.wrapping_neg() % 4)?;
+        Some(part)
+    }
+}
+
+/// `Xft/DPI` of the XSETTINGS manager (in 1/1024 DPI there), read like winit
+/// does: broken data before it, or a value that is not a number, gives none.
+/// So does -1, which means "not set".
+pub fn xsettings_dpi(data: &[u8]) -> Option<f64> {
+    let big = match data.first()? {
+        b'B' => true,
+        b'l' => false,
+        _ => cfg!(target_endian = "big"),
+    };
+    // Byte order, three unused bytes and the serial, then the settings.
+    let mut s = Settings { rest: data.get(8..)?, big };
+    for _ in 0..s.int(4)? {
+        let kind = s.int(1)?;
+        s.take(1)?;
+        let len = s.int(2)? as usize;
+        let name = s.padded(len)?;
+        // The serial of the last change.
+        s.take(4)?;
+        let value = match kind {
+            0 => Some(s.int(4)? as i32),
+            1 => {
+                let len = s.int(4)? as usize;
+                s.padded(len)?;
+                None
+            }
+            2 => {
+                s.take(8)?;
+                None
+            }
+            _ => return None,
+        };
+        if name == b"Xft/DPI" {
+            return value.filter(|v| *v > 0).map(|v| f64::from(v) / 1024.0);
+        }
+    }
+    None
 }
 
 /// winit's `calc_dpi_factor`: pixel density in 1/12 steps, at least 1.
@@ -344,8 +408,9 @@ pub fn randr_scale(px: (u32, u32), mm: (u32, u32)) -> f64 {
 }
 
 /// Monitor scale by winit 0.30's X11 rule, so egui and the core agree:
-/// `WINIT_X11_SCALE_FACTOR` (a number, or `randr`), else `Xft.dpi / 96`, else
-/// the RandR physical-size density.
+/// `WINIT_X11_SCALE_FACTOR` (a number, or `randr`), else the session's DPI
+/// (`xft`: XSETTINGS, then `Xft.dpi`) / 96, else the RandR physical-size
+/// density.
 pub fn monitor_scale(env: Option<&str>, xft: Option<f64>, px: (u32, u32), mm: (u32, u32)) -> f64 {
     match env.map(str::trim).filter(|v| !v.is_empty()) {
         Some(v) if v.eq_ignore_ascii_case("randr") => return randr_scale(px, mm),
@@ -699,11 +764,10 @@ mod tests {
 
     #[test]
     fn scales() {
-        assert_eq!(xft_dpi("Xft.antialias:\t1\nXft.dpi:\t144\n"), Some(144.0));
-        assert_eq!(xft_dpi("Xft.dpi: nope"), None);
-        assert_eq!(xft_dpi("Xft.dpi: -3"), None);
-        assert_eq!(xft_dpi("! comment without a colon\nXft.dpi: 192"), Some(192.0));
-        assert_eq!(xft_dpi("Xcursor.size: 24"), None);
+        assert_eq!(xft_dpi("144"), Some(144.0));
+        assert_eq!(xft_dpi(" 192.5 "), Some(192.5));
+        assert_eq!(xft_dpi("nope"), None);
+        assert_eq!(xft_dpi("-3"), None);
         // 1920x1080 on a 527x296 mm panel (~96 dpi) -> 1.
         assert_eq!(randr_scale((1920, 1080), (527, 296)), 1.0);
         assert_eq!(randr_scale((3840, 2160), (344, 194)), 35.0 / 12.0);
@@ -716,6 +780,48 @@ mod tests {
         let mut v = vec![(false, 100), (true, 1920), (false, -50)];
         monitor_order(&mut v, |m| *m);
         assert_eq!(v, vec![(true, 1920), (false, -50), (false, 100)]);
+    }
+
+    /// One XSETTINGS entry: type, name and value bytes, little or big endian.
+    fn setting(big: bool, kind: u8, name: &str, value: &[u8]) -> Vec<u8> {
+        let len = name.len() as u16;
+        let mut v = vec![kind, 0];
+        v.extend(if big { len.to_be_bytes() } else { len.to_le_bytes() });
+        v.extend(name.as_bytes());
+        v.resize(v.len().next_multiple_of(4), 0);
+        v.extend([0; 4]);
+        v.extend(value);
+        v
+    }
+
+    fn settings(order: u8, count: [u8; 4], entries: &[Vec<u8>]) -> Vec<u8> {
+        [&[order, 0, 0, 0, 0, 0, 0, 7][..], &count, &entries.concat()].concat()
+    }
+
+    #[test]
+    fn xsettings() {
+        let dpi = 144 * 1024_i32;
+        let theme = setting(false, 1, "Net/ThemeName", &[5, 0, 0, 0, b'A', b'd', b'w', b'a', b'i', 0, 0, 0]);
+        let color = setting(false, 2, "Net/Color", &[0; 8]);
+        let xft = setting(false, 0, "Xft/DPI", &dpi.to_le_bytes());
+        let all = settings(b'l', [3, 0, 0, 0], &[theme.clone(), color, xft.clone()]);
+        assert_eq!(xsettings_dpi(&all), Some(144.0));
+        // Cut anywhere: no value, no panic.
+        for n in 0..all.len() {
+            assert_eq!(xsettings_dpi(&all[..n]), None, "{n}");
+        }
+        let big = settings(b'B', [0, 0, 0, 1], &[setting(true, 0, "Xft/DPI", &dpi.to_be_bytes())]);
+        assert_eq!(xsettings_dpi(&big), Some(144.0));
+        // Any other byte order mark means the machine's own order.
+        let mut native = if cfg!(target_endian = "big") { big } else { settings(b'l', [1, 0, 0, 0], &[xft]) };
+        native[0] = 0;
+        assert_eq!(xsettings_dpi(&native), Some(144.0));
+        // Not there, not set, not a number, an unknown type.
+        assert_eq!(xsettings_dpi(&settings(b'l', [1, 0, 0, 0], &[theme])), None);
+        for (kind, value) in [(0, (-1_i32).to_le_bytes()), (1, [0; 4]), (9, [0; 4])] {
+            let one = settings(b'l', [1, 0, 0, 0], &[setting(false, kind, "Xft/DPI", &value)]);
+            assert_eq!(xsettings_dpi(&one), None, "{kind}");
+        }
     }
 
     #[test]
