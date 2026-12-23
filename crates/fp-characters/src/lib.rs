@@ -40,6 +40,7 @@ pub use visits::DailyVisits;
 pub use yeti::Yeti;
 
 use fp_core::clock::WallTime;
+use fp_core::desktop::Layout;
 use fp_core::effect::Visitor;
 use fp_core::feed::Blade;
 use fp_core::geom::{Frame, Vec2};
@@ -170,6 +171,7 @@ pub struct Visitors {
     last_gift: Option<String>,
     depths: Vec<(Frame, f64)>,
     shown: Vec<StageScreen>,
+    layout: Layout,
     rev: u64,
 }
 
@@ -204,8 +206,14 @@ impl Visitors {
             last_gift: None,
             depths: Vec::new(),
             shown: Vec::new(),
+            layout: Layout::default(),
             rev: 0,
         }
+    }
+
+    /// The monitors, for a gift dragged from one to another.
+    pub fn set_layout(&mut self, layout: &Layout) {
+        self.layout = layout.clone();
     }
 
     /// Visitor toggles (`visitorsAway`): automatic visits skip these.
@@ -380,7 +388,7 @@ impl Visitors {
         self.yeti.step(ctx, &targets, comes, &mut self.rng, out);
         self.train.step(ctx, &mut self.rng, out);
 
-        if let Some(at) = self.gift.as_mut().and_then(|g| g.step(ctx)) {
+        if let Some(at) = self.gift.as_mut().and_then(|g| g.step(ctx, &self.layout)) {
             self.gift = None;
             out.push(CharacterEvent::GiftOpened { at });
         }

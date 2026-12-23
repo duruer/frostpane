@@ -81,15 +81,23 @@ impl Fade {
 }
 
 /// Top-left of a window, from a global Y-up top-left point, as egui logical
-/// screen coordinates (Y down): pixels of the monitor holding the point,
-/// divided by that monitor's scale.
-pub fn window_pos(layout: &Layout, top_left: Vec2) -> (f32, f32) {
-    if layout.is_empty() {
+/// screen coordinates (Y down): pixels of the monitor holding `home` (what the
+/// window belongs to; its corner may be past the monitor's edge), divided by
+/// that monitor's scale.
+pub fn window_pos(layout: &Layout, home: Vec2, top_left: Vec2) -> (f32, f32) {
+    let Some(screen) = layout.at_point(home) else {
         return (top_left.x as f32, -top_left.y as f32);
-    }
-    let (px, py) = layout.to_pixels(top_left);
-    let scale = layout.at_point(top_left).map_or(1.0, |s| s.scale()).max(0.1);
+    };
+    let (px, py) = screen.to_pixels(top_left);
+    let scale = screen.scale().max(0.1);
     ((px / scale) as f32, (py / scale) as f32)
+}
+
+/// The same corner in pixels when the monitors have different scales. A new
+/// window starts at the scale of whatever monitor the system puts it on, so
+/// its position must be counted again at the scale it has.
+pub fn window_pixels(layout: &Layout, home: Vec2, top_left: Vec2) -> Option<(f64, f64)> {
+    layout.at_point(home).filter(|_| !layout.uniform()).map(|s| s.to_pixels(top_left))
 }
 
 /// Work-area frame of the monitor holding `p` (else the primary's, else none).
@@ -371,6 +379,7 @@ mod tests {
         Sprite {
             key: SpriteKey::new(Owner::Ball, id),
             frame: Frame::new(x, y, w, h),
+            home: Vec2::new(x, y),
             z: ZBand::Front,
             hit: HitMode::Alpha,
             rev: 0,
@@ -415,9 +424,9 @@ mod tests {
     fn window_position_uses_pixels_and_scale() {
         let l = layout();
         // Primary top = 1000 / 2 = 500 points; global (100, 400) -> pixel (200, 200) -> logical (100, 100).
-        assert_eq!(window_pos(&l, Vec2::new(100.0, 400.0)), (100.0, 100.0));
+        assert_eq!(window_pos(&l, Vec2::new(100.0, 400.0), Vec2::new(100.0, 400.0)), (100.0, 100.0));
         let empty = Layout::new(vec![]);
-        assert_eq!(window_pos(&empty, Vec2::new(5.0, 7.0)), (5.0, -7.0));
+        assert_eq!(window_pos(&empty, Vec2::ZERO, Vec2::new(5.0, 7.0)), (5.0, -7.0));
         assert!(work_at(&l, Vec2::new(10.0, 10.0)).is_some());
         assert!(work_at(&empty, Vec2::new(10.0, 10.0)).is_none());
         // A point outside every monitor falls back to the primary.
@@ -557,5 +566,34 @@ mod tests {
         assert_eq!(pointer_bob(false, -1.0), -8.0);
         assert!(pointer_bob(true, 0.55).abs() < 1e-9);
         assert!((pointer_bob(false, 1.1) + 8.0).abs() < 1e-9);
+    }
+
+    /// A 1920x1080 monitor at 100% and a 3840x2160 one at 200% to its right.
+    /// Points: `(0, 0, 1920, 1080)` and `(1921, -541, 1920, 1080)`.
+    fn two_scales() -> Layout {
+        let mon = |id: &str, px: PixelRect, scale: f64| MonitorInfo {
+            id: id.into(),
+            name: id.into(),
+            pixels: px,
+            work: px,
+            scale,
+            primary: px.left == 0,
+        };
+        Layout::new(vec![
+            mon("a", PixelRect::new(0, 0, 1920, 1080), 1.0),
+            mon("b", PixelRect::new(1920, 0, 5760, 2160), 2.0),
+        ])
+    }
+
+    #[test]
+    fn a_card_opens_on_the_monitor_it_belongs_to() {
+        let l = two_scales();
+        let home = l.to_points(2000.0, 900.0);
+        // The corner is past the left edge of the second monitor.
+        let corner = Vec2::new(home.x - 50.0, home.y + 10.0);
+        assert_eq!(window_pos(&l, home, corner), (950.0, 440.0));
+        assert_eq!(window_pixels(&l, home, corner), Some((1900.0, 880.0)));
+        assert_eq!(work_at(&l, home), Some(l.screens()[1].work_points));
+        assert_eq!(window_pixels(&layout(), home, corner), None);
     }
 }

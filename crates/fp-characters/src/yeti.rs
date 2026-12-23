@@ -557,12 +557,26 @@ impl Yeti {
         if let Some(r) = &self.run {
             let alpha = find_screen(shown, r.screen).map_or(0.0, |s| if s.shown { 1.0 } else { 0.0 });
             let frame = Frame::new(r.x - WIN_W / 2.0, r.bottom - FEET, WIN_W, WIN_H);
-            out.push(sprite(Owner::Character, 3, frame, (ZBand::Front, HitMode::Never), rev, alpha));
+            out.push(sprite(
+                Owner::Character,
+                3,
+                (frame, r.screen.center()),
+                (ZBand::Front, HitMode::Never),
+                rev,
+                alpha,
+            ));
         }
         for b in &self.balls {
             let alpha = find_screen(shown, b.screen).map_or(0.0, |s| if s.shown { 1.0 } else { 0.0 });
             let frame = Frame::new(b.pos.x - BALL_R, b.pos.y - BALL_R, 2.0 * BALL_R, 2.0 * BALL_R);
-            out.push(sprite(Owner::Character, BALL_KEY + b.id, frame, (ZBand::Front, HitMode::Never), rev, alpha));
+            out.push(sprite(
+                Owner::Character,
+                BALL_KEY + b.id,
+                (frame, b.screen.center()),
+                (ZBand::Front, HitMode::Never),
+                rev,
+                alpha,
+            ));
         }
     }
 

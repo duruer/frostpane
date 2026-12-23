@@ -1189,3 +1189,27 @@ fn a_removed_screen_keeps_the_saved_snowmen() {
     assert_eq!(r.world.balls.prey().len(), 2);
     assert_eq!(r.pref("standingSnowmen").unwrap().as_array().unwrap().len(), 2);
 }
+
+#[test]
+fn a_decoration_is_dragged_to_a_monitor_with_another_scale() {
+    let mut r = Rig::new();
+    let second = MonitorInfo { pixels: PixelRect::new(1920, 0, 5760, 2160), scale: 2.0, ..monitor("b", 1920, false) };
+    r.layout = Layout::new(vec![monitor("a", 0, true), second]);
+    r.step(DT);
+    let id = r.world.decor.add(Kind::Gift, Vec2::new(1800.0, 500.0)).unwrap();
+    let key = SpriteKey::new(Owner::Decoration, id);
+    for (x, down) in [(1800.0, false), (1800.0, true), (1850.0, true), (2000.0, true), (2400.0, true), (2400.0, false)]
+    {
+        r.pointer = PointerInput {
+            pos: Some(r.layout.to_points(x, 580.0)),
+            left_down: down,
+            right_down: false,
+            hot: Some(key),
+        };
+        r.step(DT);
+        let s = *r.sprites_of(Owner::Decoration).first().unwrap();
+        let (px, py) = r.layout.at_point(s.home).unwrap().to_pixels(s.frame.center());
+        assert!((px - x).abs() < 1e-6 && (py - 580.0).abs() < 1e-6, "{x}: {px},{py}");
+    }
+    assert_eq!(r.layout.at_point(r.world.decor.get(id).unwrap().center).unwrap().info.id, "b");
+}

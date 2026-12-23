@@ -114,6 +114,8 @@ const MENU_WINDOW: (f32, f32) = ((200.0 + 2.0 * dress::ROOM) as f32, (52.0 + 2.0
 struct Placed {
     /// Window top-left in egui logical points.
     pos: (f32, f32),
+    /// The same in pixels when the monitors have different scales.
+    pixels: Option<(f64, f64)>,
     size: (f32, f32),
     fade: Fade,
     had_focus: bool,
@@ -321,7 +323,7 @@ impl Cards {
     /// cursor (`cx.cursor`). Replaces a menu that is still open.
     pub fn open_menu(&mut self, id: u64, label: &str, cx: &CardCtx<'_>, now: f64) {
         let top_left = Vec2::new(cx.cursor.x - dress::ROOM, cx.cursor.y + dress::ROOM);
-        let at = self.placed(cx, top_left, MENU_WINDOW, now);
+        let at = self.placed(cx, cx.cursor, top_left, MENU_WINDOW, now);
         self.menu = Some(MenuCard { at, label: label.to_string(), id });
     }
 
@@ -375,8 +377,15 @@ impl Cards {
         }
     }
 
-    fn placed(&self, cx: &CardCtx<'_>, top_left: Vec2, size: (f32, f32), now: f64) -> Placed {
-        Placed { pos: cardmodel::window_pos(cx.layout, top_left), size, fade: Fade::card(now), had_focus: false }
+    /// `home` picks the monitor the card belongs to.
+    fn placed(&self, cx: &CardCtx<'_>, home: Vec2, top_left: Vec2, size: (f32, f32), now: f64) -> Placed {
+        Placed {
+            pos: cardmodel::window_pos(cx.layout, home, top_left),
+            pixels: cardmodel::window_pixels(cx.layout, home, top_left),
+            size,
+            fade: Fade::card(now),
+            had_focus: false,
+        }
     }
 
     fn open_dress(&mut self, bottom: u64, look: Option<Look>, cx: &CardCtx<'_>, now: f64) {
@@ -392,7 +401,7 @@ impl Cards {
         // Window origin is ROOM down-left of the card; top-left Y-up:
         let top_left = Vec2::new(x - dress::ROOM, y + dress::CARD_H + dress::ROOM);
         let quip = self.rng.next_u64() as usize;
-        let at = self.placed(cx, top_left, DRESS_WINDOW, now);
+        let at = self.placed(cx, mid, top_left, DRESS_WINDOW, now);
         self.dress = Some(DressCard { at, bottom, look: look.unwrap_or_else(Look::classic), tab: Tab::Hat, quip });
     }
 
@@ -404,7 +413,8 @@ impl Cards {
             Some(q) => Header::Refuse(q),
             None => Header::Quip(self.rng.next_u64() as usize),
         };
-        let at = self.placed(cx, top_left, TREE_WINDOW, now);
+        let middle = Vec2::new(origin.x + f64::from(TREE_WINDOW.0) / 2.0, origin.y + f64::from(TREE_WINDOW.1) / 2.0);
+        let at = self.placed(cx, middle, top_left, TREE_WINDOW, now);
         self.tree = Some(TreeCardState { at, tree, look, header });
     }
 
@@ -417,7 +427,7 @@ impl Cards {
         let h = quote_height(q.text, q.by);
         let size = (QUOTE_W as f32 + 2.0 * GUTTER as f32, h + 2.0 * GUTTER as f32);
         let top_left = Vec2::new(left - GUTTER, top + GUTTER);
-        let mut at = self.placed(cx, top_left, size, now);
+        let mut at = self.placed(cx, point, top_left, size, now);
         at.fade = Fade::quote(now);
         let thanks = self.rng.next_u64() as usize;
         self.quote = Some(QuoteCard {
@@ -435,7 +445,7 @@ impl Cards {
             return;
         }
         let top_left = cardmodel::limit_top_left(screen, cardmodel::LIMIT_SIZE);
-        let at = self.placed(cx, top_left, LIMIT_WINDOW, now);
+        let at = self.placed(cx, screen.center(), top_left, LIMIT_WINDOW, now);
         // Walks in from just outside the right edge (snowman F8/F9).
         let puppet = Puppet::at(cardmodel::LIMIT_SIZE.0 - cardmodel::LIMIT_EXIT);
         self.limit = Some(LimitCard { at, puppet, born: now, last: now, popped: false });
@@ -445,7 +455,7 @@ impl Cards {
         let size = station_size(choices.len());
         let work = cardmodel::work_at(cx.layout, at_pt).unwrap_or(Frame::new(0.0, 0.0, 1920.0, 1080.0));
         let tl = cardmodel::station_top_left(at_pt, (f64::from(size.0), f64::from(size.1)), work);
-        let at = self.placed(cx, tl, size, now);
+        let at = self.placed(cx, at_pt, tl, size, now);
         self.station = Some(StationCard { at, choices });
     }
 
@@ -456,17 +466,20 @@ impl Cards {
     /// pointer that is still showing.
     pub fn open_pointer(&mut self, icon_px: [f64; 4], cx: &CardCtx<'_>, now: f64) -> bool {
         let [x, y, w, h] = icon_px;
-        let a = cx.layout.to_points(x, y);
-        let b = cx.layout.to_points(x + w, y + h);
+        // Both corners by the icon's own monitor: its far edge can already be
+        // the first pixel of the next one.
+        let Some(screen) = cx.layout.at_pixel(x + w / 2.0, y + h / 2.0) else { return false };
+        let a = screen.to_points(x, y);
+        let b = screen.to_points(x + w, y + h);
         let icon = Frame::new(a.x.min(b.x), a.y.min(b.y), (b.x - a.x).abs(), (a.y - b.y).abs());
-        let Some(work) = cardmodel::work_at(cx.layout, icon.center()) else { return false };
+        let work = screen.work_points;
         let screens = cx.layout.screens();
         let min_x = screens.iter().map(|s| s.points.min_x()).fold(f64::INFINITY, f64::min);
         let max_x = screens.iter().map(|s| s.points.max_x()).fold(f64::NEG_INFINITY, f64::max);
         let all = Frame::new(min_x, work.min_y(), max_x - min_x, work.h);
         let plan = cardmodel::pointer_plan(icon, work, all);
         let size = (cardmodel::POINTER_SIZE.0 as f32, cardmodel::POINTER_SIZE.1 as f32);
-        let at = self.placed(cx, plan.top_left, size, now);
+        let at = self.placed(cx, icon.center(), plan.top_left, size, now);
         self.pointer = Some(PointerCard { at, plan, born: now });
         true
     }
@@ -489,7 +502,7 @@ impl Cards {
             work,
             (f64::from(PICKER_WINDOW.0), f64::from(PICKER_WINDOW.1)),
         );
-        let at = self.placed(cx, tl, PICKER_WINDOW, now);
+        let at = self.placed(cx, cx.cursor, tl, PICKER_WINDOW, now);
         let (w, h) = (f64::from(PICKER_WINDOW.0), f64::from(PICKER_WINDOW.1));
         let rect = Frame::new(tl.x, tl.y - h, w, h);
         self.picker = Some(PickerCard { at, rect, count, max, confirm_all: false });
@@ -506,7 +519,7 @@ impl Cards {
         let work = cardmodel::work_at(cx.layout, cx.cursor).unwrap_or(Frame::new(0.0, 0.0, 1920.0, 1080.0));
         let size = UPDATE_WINDOW;
         let tl = Vec2::new(work.mid_x() - f64::from(size.0) / 2.0, work.center().y + f64::from(size.1) / 2.0);
-        let at = self.placed(cx, tl, size, now);
+        let at = self.placed(cx, work.center(), tl, size, now);
         self.update = Some(UpdateCard { at, version: version.to_string(), url: url.to_string() });
     }
 
@@ -613,7 +626,13 @@ impl Cards {
         std::mem::take(&mut self.actions)
     }
 
-    fn builder(p: &Placed) -> ViewportBuilder {
+    fn builder(ctx: &Context, id: &str, p: &Placed) -> ViewportBuilder {
+        // The scale the window has now; none before it exists.
+        let own = ctx.input_for(ViewportId::from_hash_of(id), |i| i.viewport().native_pixels_per_point);
+        let pos = match (p.pixels, own) {
+            (Some((x, y)), Some(s)) if s > 0.0 => ((x / f64::from(s)) as f32, (y / f64::from(s)) as f32),
+            _ => p.pos,
+        };
         ViewportBuilder::default()
             .with_title("Frostpane")
             .with_decorations(false)
@@ -622,7 +641,7 @@ impl Cards {
             .with_taskbar(false)
             .with_resizable(false)
             .with_inner_size([p.size.0, p.size.1])
-            .with_position([p.pos.0, p.pos.1])
+            .with_position([pos.0, pos.1])
     }
 
     fn show_dress(&mut self, ctx: &Context, lang: Lang, now: f64) {
@@ -632,7 +651,7 @@ impl Cards {
         let mut out = Vec::new();
         let op = c.at.fade.opacity(now);
         let focus_close = self.focus_close;
-        let builder = Self::builder(&c.at).with_active(focus_close);
+        let builder = Self::builder(ctx, "fp_card_dress", &c.at).with_active(focus_close);
         let tex = &mut self.tex;
         ctx.show_viewport_immediate(ViewportId::from_hash_of("fp_card_dress"), builder, |ui, _| {
             transparent_panel(ui, |ui| {
@@ -720,7 +739,7 @@ impl Cards {
         let mut out = Vec::new();
         let op = c.at.fade.opacity(now);
         let focus_close = self.focus_close;
-        let builder = Self::builder(&c.at).with_active(focus_close);
+        let builder = Self::builder(ctx, "fp_card_tree", &c.at).with_active(focus_close);
         let tex = &mut self.tex;
         let rng = &mut self.rng;
         ctx.show_viewport_immediate(ViewportId::from_hash_of("fp_card_tree"), builder, |ui, _| {
@@ -820,7 +839,7 @@ impl Cards {
         let _ = lang;
         let op = c.at.fade.opacity(now);
         let mut close = false;
-        let builder = Self::builder(&c.at).with_mouse_passthrough(false);
+        let builder = Self::builder(ctx, "fp_card_quote", &c.at).with_mouse_passthrough(false);
         let size = c.at.size;
         ctx.show_viewport_immediate(ViewportId::from_hash_of("fp_card_quote"), builder, |ui, _| {
             transparent_panel(ui, |ui| {
@@ -927,7 +946,7 @@ impl Cards {
         let leaving = goal == cardmodel::LIMIT_EXIT;
         let bubble_a = cardmodel::limit_bubble_alpha(age) as f32;
         // Click-through and never activated: the window takes no mouse input.
-        let builder = Self::builder(&c.at).with_mouse_passthrough(true).with_active(false);
+        let builder = Self::builder(ctx, "fp_card_limit", &c.at).with_mouse_passthrough(true).with_active(false);
         let puppet_state = c.puppet;
         ctx.show_viewport_immediate(ViewportId::from_hash_of("fp_card_limit"), builder, |ui, _| {
             transparent_panel(ui, |ui| {
@@ -1009,7 +1028,7 @@ impl Cards {
         let Some(c) = self.pointer.take() else { return };
         let age = now - c.born;
         let Some(op) = cardmodel::pointer_opacity(age) else { return };
-        let builder = Self::builder(&c.at).with_mouse_passthrough(true).with_active(false);
+        let builder = Self::builder(ctx, "fp_card_pointer", &c.at).with_mouse_passthrough(true).with_active(false);
         let plan = c.plan;
         ctx.show_viewport_immediate(ViewportId::from_hash_of("fp_card_pointer"), builder, |ui, _| {
             transparent_panel(ui, |ui| {
@@ -1071,7 +1090,7 @@ impl Cards {
         let op = c.at.fade.opacity(now);
         let mut out = Vec::new();
         let mut done = false;
-        let builder = Self::builder(&c.at);
+        let builder = Self::builder(ctx, "fp_card_station", &c.at);
         ctx.show_viewport_immediate(ViewportId::from_hash_of("fp_card_station"), builder, |ui, _| {
             transparent_panel(ui, |ui| {
                 ui.set_opacity(op);
@@ -1122,7 +1141,7 @@ impl Cards {
         let mut notes = false;
         let mut install = false;
         let (phase, manual) = (self.update_phase, self.update_manual);
-        let builder = Self::builder(&c.at);
+        let builder = Self::builder(ctx, "fp_card_update", &c.at);
         let tex = &mut self.tex;
         ctx.show_viewport_immediate(ViewportId::from_hash_of("fp_card_update"), builder, |ui, _| {
             transparent_panel(ui, |ui| {
@@ -1238,7 +1257,7 @@ impl Cards {
         let op = c.at.fade.opacity(now);
         let mut close = false;
         let mut chosen = false;
-        let builder = Self::builder(&c.at);
+        let builder = Self::builder(ctx, "fp_card_menu", &c.at);
         ctx.show_viewport_immediate(ViewportId::from_hash_of("fp_card_menu"), builder, |ui, _| {
             transparent_panel(ui, |ui| {
                 ui.set_opacity(op);
@@ -1279,7 +1298,7 @@ impl Cards {
         let op = c.at.fade.opacity(now);
         let mut out = Vec::new();
         let mut close = false;
-        let builder = Self::builder(&c.at);
+        let builder = Self::builder(ctx, "fp_card_picker", &c.at);
         let tex = &mut self.tex;
         let full = c.count >= c.max;
         ctx.show_viewport_immediate(ViewportId::from_hash_of("fp_card_picker"), builder, |ui, _| {
@@ -1767,5 +1786,28 @@ mod tests {
         });
         assert!(acts.is_empty());
         let _ = Hat::ALL;
+    }
+
+    #[test]
+    fn a_card_is_placed_again_at_the_scale_its_window_has() {
+        let ctx = Context::default();
+        let id = ViewportId::from_hash_of("fp_card_menu");
+        let at = Placed {
+            pos: (1250.0, 200.0),
+            pixels: Some((2500.0, 400.0)),
+            size: (10.0, 10.0),
+            fade: Fade::card(0.0),
+            had_focus: false,
+        };
+        let pos = |at: &Placed| Cards::builder(&ctx, "fp_card_menu", at).position.unwrap();
+        assert_eq!(pos(&at), pos2(1250.0, 200.0));
+        // The system opened the window on a monitor at 100%.
+        let mut raw = egui::RawInput { viewport_id: id, ..Default::default() };
+        raw.viewports.insert(id, egui::ViewportInfo { native_pixels_per_point: Some(1.0), ..Default::default() });
+        ctx.begin_pass(raw);
+        ctx.end_pass().textures_delta.clear();
+        assert_eq!(pos(&at), pos2(2500.0, 400.0));
+        // Monitors with one scale: the position never changes.
+        assert_eq!(pos(&Placed { pixels: None, ..at }), pos2(1250.0, 200.0));
     }
 }

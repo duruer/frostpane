@@ -591,10 +591,10 @@ impl Train {
         let tail = r.front - len;
         let floor = r.screen.min_y();
         let frame = Frame::new(tail - MARGIN, floor, MARGIN + len + AHEAD, SKY);
-        out.push(sprite(Owner::Character, 4, frame, (ZBand::Front, HitMode::Never), rev, alpha));
+        out.push(sprite(Owner::Character, 4, (frame, r.screen.center()), (ZBand::Front, HitMode::Never), rev, alpha));
         let e = r.elf.unwrap_or_else(|| default_pose(self.now, r.speed > 0.0));
         let frame = Frame::new(tail + e.x - ELF_W / 2.0, floor + e.y - ELF_FOOT, ELF_W, ELF_H);
-        out.push(sprite(Owner::Character, 5, frame, (ZBand::Front, HitMode::Never), rev, alpha));
+        out.push(sprite(Owner::Character, 5, (frame, r.screen.center()), (ZBand::Front, HitMode::Never), rev, alpha));
     }
 
     pub(crate) fn paint(&self, id: u64, scale: f32) -> Option<Pixmap> {

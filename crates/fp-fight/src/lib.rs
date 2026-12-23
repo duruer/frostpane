@@ -145,6 +145,7 @@ impl Fight {
             out.push(Sprite {
                 key: SpriteKey::new(Owner::Fight, 0),
                 frame: b.panel,
+                home: b.panel.center(),
                 z: ZBand::Front,
                 hit: HitMode::Never,
                 rev: self.rev,

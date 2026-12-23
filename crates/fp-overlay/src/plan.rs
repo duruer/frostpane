@@ -337,7 +337,12 @@ mod tests {
         assert_eq!(infos[1].index, 1);
         assert_eq!((infos[1].width, infos[1].height, infos[1].scale), (1440.0, 900.0, 2.0));
         assert_eq!(infos[1].frame, Frame::new(0.0, 0.0, 1440.0, 900.0));
-        assert_eq!(infos[0].frame.x, 2880.0);
+        assert_eq!(infos[0].frame.x, 1441.0);
+        // Each panel pairs with its own frame only.
+        let frames: Vec<Frame> = infos.iter().map(|p| p.frame).collect();
+        for p in &infos {
+            assert_eq!(match_frame(&frames, &p.frame), Some(p.index));
+        }
     }
 
     #[test]

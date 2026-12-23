@@ -225,6 +225,7 @@ impl Clumps {
                 out.push(Sprite {
                     key: SpriteKey::new(Owner::Tree, CLUMP_BASE + i as u64),
                     frame: Frame::new(x0, o.screen.min_y(), x1 - x0, top - o.screen.min_y()),
+                    home: o.screen.center(),
                     z: ZBand::Front,
                     hit: HitMode::Never,
                     rev: o.rev,

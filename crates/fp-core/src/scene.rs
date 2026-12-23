@@ -65,6 +65,9 @@ pub struct Sprite {
     pub key: SpriteKey,
     /// Window box in global points (Y up).
     pub frame: Frame,
+    /// A point of the monitor whose scale and pixels place the box: where the
+    /// object is, or the cursor while it is dragged.
+    pub home: Vec2,
     pub z: ZBand,
     pub hit: HitMode,
     /// Bumped whenever the art must be repainted.

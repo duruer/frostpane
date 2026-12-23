@@ -1,4 +1,6 @@
 use super::*;
+use fp_core::desktop::MonitorInfo;
+use fp_core::geom::PixelRect;
 use fp_core::rng::Lcg64;
 use serde_json::json;
 
@@ -729,4 +731,104 @@ fn right_release_without_hover_or_while_dragging_is_ignored() {
     r.step(PointerInput { right_down: false, ..ptr(400.0, 400.0, true, Some(a)) });
     assert!(r.d.busy());
     assert_eq!(r.d.take_menu_request(), None);
+}
+
+/// A 1920x1080 monitor at 100% and a 3840x2160 one at 200% to its right.
+/// Points: `(0, 0, 1920, 1080)` and `(1921, -541, 1920, 1080)`.
+fn two_scales() -> Layout {
+    let mon = |id: &str, px: PixelRect, scale: f64| MonitorInfo {
+        id: id.into(),
+        name: id.into(),
+        pixels: px,
+        work: px,
+        scale,
+        primary: px.left == 0,
+    };
+    Layout::new(vec![
+        mon("a", PixelRect::new(0, 0, 1920, 1080), 1.0),
+        mon("b", PixelRect::new(1920, 0, 5760, 2160), 2.0),
+    ])
+}
+
+/// Middle of the drawn window, in pixels.
+fn drawn_at(r: &Rig, id: u64) -> (f64, f64) {
+    let s = r.sprite(id);
+    two_scales().at_point(s.home).unwrap().to_pixels(s.frame.center())
+}
+
+fn on_two_scales(center: (f64, f64)) -> (Rig, u64) {
+    let l = two_scales();
+    let mut r = Rig::new(10);
+    r.d.set_layout(&l);
+    r.d.set_screens(l.screens().iter().map(|s| s.points).collect());
+    let id = r.d.add(Kind::Gift, l.to_points(center.0, center.1)).unwrap();
+    (r, id)
+}
+
+fn at_px(px: f64, py: f64, down: bool, hot: Option<u64>) -> PointerInput {
+    let p = two_scales().to_points(px, py);
+    ptr(p.x, p.y, down, hot)
+}
+
+#[test]
+fn a_dragged_decoration_follows_the_cursor_to_the_other_monitor() {
+    let l = two_scales();
+    let (mut r, id) = on_two_scales((1850.0, 500.0));
+    r.step(at_px(1860.0, 500.0, false, Some(id)));
+    r.step(at_px(1860.0, 500.0, true, Some(id)));
+    for px in (1870..=2060).step_by(5) {
+        r.step(at_px(f64::from(px), 500.0, true, None));
+        let grab = if px < 1920 { 10.0 } else { 20.0 };
+        let (x, y) = drawn_at(&r, id);
+        assert!((x - (f64::from(px) - grab)).abs() < 1e-6 && (y - 500.0).abs() < 1e-6, "{px}: {x},{y}");
+    }
+    // Back until only the cursor is on the second monitor, then let go.
+    r.step(at_px(1930.0, 500.0, true, None));
+    assert!(r.step(at_px(1930.0, 500.0, false, None)));
+    let c = r.d.get(id).unwrap().center;
+    assert_eq!(l.at_point(c).unwrap().info.id, "a");
+    let (x, y) = drawn_at(&r, id);
+    assert!((x - 1910.0).abs() < 1e-6 && (y - 500.0).abs() < 1e-6, "{x},{y}");
+}
+
+#[test]
+fn a_decoration_on_the_border_is_grabbed_from_both_monitors() {
+    // Its middle is on the first monitor, the cursor on the second.
+    let (mut r, id) = on_two_scales((1910.0, 500.0));
+    r.step(at_px(1930.0, 500.0, false, Some(id)));
+    r.step(at_px(1930.0, 500.0, false, None));
+    assert_eq!(r.d.hovered(), Some(id));
+    r.step(at_px(1930.0, 500.0, true, None));
+    assert_eq!(drawn_at(&r, id), (1910.0, 500.0));
+    r.step(at_px(1960.0, 500.0, true, None));
+    // Twice as large now, held at the same spot of the picture.
+    assert_eq!(drawn_at(&r, id), (1920.0, 500.0));
+    r.step(at_px(1960.0, 500.0, false, None));
+    assert_eq!(drawn_at(&r, id), (1920.0, 500.0));
+}
+
+#[test]
+fn a_decoration_grows_across_the_border_in_place() {
+    let (mut r, id) = on_two_scales((1890.0, 500.0));
+    let (_, corner) = grips(r.d.get(id).unwrap())[0];
+    let f = r.d.get(id).unwrap().frame();
+    let (gx, gy) = (f.x + corner.x, 1080.0 - (f.y + corner.y));
+    r.step(at_px(gx, gy, false, Some(id)));
+    r.step(at_px(gx, gy, true, Some(id)));
+    let left = |r: &Rig| {
+        let s = r.sprite(id);
+        two_scales().at_point(s.home).unwrap().to_pixels(Vec2::new(s.frame.x, s.frame.max_y()))
+    };
+    let before = left(&r);
+    for d in 1..=8 {
+        r.step(at_px(gx + 10.0 * f64::from(d), gy + 10.0 * f64::from(d), true, None));
+        let now = left(&r);
+        assert!((now.0 - before.0).abs() < 1e-6 && (now.1 - before.1).abs() < 1e-6, "{d}: {now:?}");
+    }
+    assert!(r.d.get(id).unwrap().zoom > 1.5);
+    let middle = drawn_at(&r, id);
+    assert!(middle.0 > 1920.0, "{middle:?}");
+    assert!(r.step(at_px(gx + 80.0, gy + 80.0, false, None)));
+    let after = drawn_at(&r, id);
+    assert!((after.0 - middle.0).abs() < 1e-6 && (after.1 - middle.1).abs() < 1e-6, "{middle:?} to {after:?}");
 }

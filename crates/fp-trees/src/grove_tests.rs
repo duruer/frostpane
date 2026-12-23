@@ -1,7 +1,8 @@
 //! Behaviour tests for `Grove` (deterministic: fixed seeds, explicit times).
 
 use super::*;
-use fp_core::geom::Rect4;
+use fp_core::desktop::MonitorInfo;
+use fp_core::geom::{PixelRect, Rect4};
 use fp_core::surface::Surface;
 use serde_json::json;
 
@@ -1023,4 +1024,76 @@ fn card_anchor_is_the_ground_strip_of_the_foot() {
     assert!(rig.g.card_anchor(99).is_none());
     rig.g.shelves.clear();
     assert!(rig.g.card_anchor(id).is_none());
+}
+
+/// A 1920x1080 monitor at 100% and a 3840x2160 one at 200% to its right.
+/// Points: `(0, 0, 1920, 1080)` and `(1921, -541, 1920, 1080)`.
+fn two_scales() -> Layout {
+    let mon = |id: &str, px: PixelRect, scale: f64| MonitorInfo {
+        id: id.into(),
+        name: id.into(),
+        pixels: px,
+        work: px,
+        scale,
+        primary: px.left == 0,
+    };
+    Layout::new(vec![
+        mon("a", PixelRect::new(0, 0, 1920, 1080), 1.0),
+        mon("b", PixelRect::new(1920, 0, 5760, 2160), 2.0),
+    ])
+}
+
+#[test]
+fn a_dragged_tree_follows_the_cursor_to_the_other_monitor() {
+    let l = two_scales();
+    let mut rig = Rig::new(100, vec![]);
+    rig.snaps = l
+        .screens()
+        .iter()
+        .map(|s| ScreenSnap { frame: s.points, shown: true, ground: true, surfaces: vec![] })
+        .collect();
+    rig.g.set_layout(&l);
+    let id = rig.tree(3);
+    rig.t_mut(id).foot = Vec2::new(1880.0, 4.0);
+    // Held 40 pt above its foot.
+    rig.press(id, l.to_points(1880.0, 1036.0));
+    let foot = |rig: &Rig| {
+        let s = rig.t(id).sprite();
+        l.at_point(s.home).unwrap().to_pixels(rig.t(id).foot)
+    };
+    for px in (1890..=2100).step_by(5) {
+        rig.drag(l.to_points(f64::from(px), 800.0));
+        let below = if px < 1920 { 40.0 } else { 80.0 };
+        let (x, y) = foot(&rig);
+        assert!((x - f64::from(px)).abs() < 1e-6 && (y - 800.0 - below).abs() < 1e-6, "{px}: {x},{y}");
+        if px > 1950 {
+            assert!(rig.t(id).vel.len() < 400.0, "{px}: {:?}", rig.t(id).vel);
+        }
+    }
+    // Let go with the foot past the border: it falls on the monitor it is on.
+    rig.drag(l.to_points(1919.0, 800.0));
+    rig.t_mut(id).foot.x += 6.0;
+    rig.t_mut(id).vel = Vec2::ZERO;
+    rig.release();
+    assert_eq!(l.at_point(rig.t(id).foot).unwrap().info.id, "b");
+    rig.run(3.0, false);
+    assert_eq!(rig.t(id).support.unwrap().origin, l.screens()[1].points.min());
+}
+
+#[test]
+fn trees_saved_at_the_old_place_of_a_monitor_come_back() {
+    let l = two_scales();
+    let mut rig = Rig::new(100, vec![]);
+    rig.snaps = l
+        .screens()
+        .iter()
+        .map(|s| ScreenSnap { frame: s.points, shown: true, ground: true, surfaces: vec![] })
+        .collect();
+    let old = json!([{"Place": 0, "Id": 0, "Owner": "", "Middle": 0.0, "Top": 0.0, "ScreenX": 960.0, "ScreenY": 0.0,
+                      "Across": 2700.0, "Look": null, "Seed": 5, "Depths": "", "Cap": 0}]);
+    rig.g.restore(&old, 0.0);
+    rig.run(1.0, false);
+    assert_eq!(rig.g.count(), 1);
+    let foot = rig.g.trees[0].foot;
+    assert!(l.screens().iter().any(|s| s.points.contains(foot)), "{foot:?}");
 }

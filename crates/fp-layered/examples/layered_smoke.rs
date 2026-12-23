@@ -2,7 +2,7 @@
 //! exits by itself: `cargo run -p fp-layered --example layered_smoke -- --seconds 3`.
 
 use fp_core::desktop::{Layout, MonitorInfo};
-use fp_core::geom::{Frame, PixelRect};
+use fp_core::geom::{Frame, PixelRect, Vec2};
 use fp_core::scene::{HitMode, Owner, Sprite, SpriteKey, ZBand};
 use fp_layered::LayeredHost;
 use fp_paint::tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Transform};
@@ -59,6 +59,7 @@ fn main() {
         let mk = |id: u64, z: ZBand, hit: HitMode, x: f64, y: f64| Sprite {
             key: SpriteKey::new(Owner::Ball, id),
             frame: Frame::new(x, y, 40.0, 40.0),
+            home: Vec2::new(x, y),
             z,
             hit,
             rev: 1,

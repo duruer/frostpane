@@ -29,6 +29,7 @@ pub use shape::{Patch, Tier, TreeShape, generate_patches};
 pub use store::SavedTree;
 
 use clumps::{CLUMP_BASE, Clumps, Spawn};
+use fp_core::desktop::Layout;
 use fp_core::geom::{Frame, Vec2};
 use fp_core::rng::{Lcg64, Rng, mix_seed};
 use fp_core::scene::{HitMode, Owner, PointerInput, Sprite, SpriteKey, ZBand};
@@ -77,6 +78,8 @@ pub enum TreeEvent {
 struct Held {
     offset: Vec2,
     start: Vec2,
+    /// Where the cursor last moved the tree to.
+    at: Vec2,
 }
 
 #[derive(Debug)]
@@ -328,6 +331,7 @@ impl Tree {
         Sprite {
             key: self.key(),
             frame: Frame::new(self.foot.x - self.shape.pad(), self.foot.y - 8.0, w, h),
+            home: self.held.as_ref().filter(|_| self.lifted).map_or(self.foot, |h| h.at),
             z: ZBand::Front,
             hit: if takes || self.held.is_some() { HitMode::Alpha } else { HitMode::Never },
             rev: self.rev,
@@ -361,6 +365,7 @@ pub struct Grove {
     refusals: u8,
     shelves: Vec<Shelf>,
     ledges: Ledges,
+    layout: Layout,
     pointer: Option<Vec2>,
     prev_down: bool,
     rng: Lcg64,
@@ -395,6 +400,7 @@ impl Grove {
             refusals: 0,
             shelves: Vec::new(),
             ledges: Ledges::default(),
+            layout: Layout::default(),
             pointer: None,
             prev_down: false,
             rng: Lcg64::new(0x7265_6573),
@@ -411,6 +417,11 @@ impl Grove {
             card: None,
             carry_point: None,
         }
+    }
+
+    /// The monitors, for drags from one to another.
+    pub fn set_layout(&mut self, layout: &Layout) {
+        self.layout = layout.clone();
     }
 
     /// Standing (non-felling) trees.
@@ -669,7 +680,7 @@ impl Grove {
         if let (true, true, Some(pos), Some(key)) = (rising, idle, p.pos, p.hot)
             && let Some(t) = self.trees.iter_mut().find(|t| t.key() == key && !t.doomed && !t.felling && !t.carried)
         {
-            t.held = Some(Held { offset: t.foot - pos, start: pos });
+            t.held = Some(Held { offset: t.foot - self.layout.seen_from(t.foot, pos), start: pos, at: pos });
             t.lifted = false;
         }
         let Some(i) = self.trees.iter().position(|t| t.held.is_some()) else {
@@ -678,9 +689,10 @@ impl Grove {
         let id = self.trees[i].id;
         if !p.left_down {
             let t = &mut self.trees[i];
-            t.held = None;
+            let held = t.held.take();
             if t.lifted {
                 t.lifted = false;
+                t.foot = held.map_or(t.foot, |h| self.layout.resolve(h.at, t.foot));
                 t.vel = Vec2::new(t.vel.x * 0.2, t.vel.y.min(0.0) * 0.3);
             } else if self.card == Some(id) {
                 self.card = None;
@@ -694,19 +706,23 @@ impl Grove {
             return;
         };
         let t = &mut self.trees[i];
-        let held = t.held.as_ref().map(|h| (h.offset, h.start));
-        let (offset, start) = held.unwrap_or_default();
+        let held = t.held.as_ref().map(|h| (h.offset, h.start, h.at));
+        let (offset, start, at) = held.unwrap_or_default();
         let lifting = !t.lifted && pos.dist(start) > DRAG_THRESHOLD;
         if lifting {
             t.lifted = true;
             t.support = None;
+            t.foot = t.foot + (start - self.layout.seen_from(t.foot, start));
         }
         if t.lifted {
-            let new = pos + offset;
+            // The speed counts the way of the cursor, not the step between
+            // the points of two monitors.
+            let new = self.layout.seen_from(at, pos) + offset;
             if dt > 0.0 {
                 t.vel = t.vel * 0.6 + (new - t.foot) * (1.0 / dt) * 0.4;
             }
-            t.foot = new;
+            t.foot = pos + offset;
+            t.held = Some(Held { offset, start, at: pos });
             t.hidden = false;
         }
         if lifting {

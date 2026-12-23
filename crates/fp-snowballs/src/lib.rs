@@ -20,6 +20,7 @@ mod saved;
 
 pub use ledges::{GROUND_HEIGHT, Ledge, Ledges, Screen};
 
+use fp_core::desktop::Layout;
 use fp_core::feed::{Burst, Gathered, Target};
 use fp_core::geom::{Frame, Vec2};
 use fp_core::scene::{HitMode, Owner, PointerInput, Sprite, SpriteKey, ZBand};
@@ -184,6 +185,9 @@ pub struct Balls {
     next_id: u64,
     seed: Option<Seed>,
     drag: Option<Drag>,
+    /// Where the cursor last moved the dragged ball to.
+    drag_at: Vec2,
+    layout: Layout,
     pressed: Option<(u64, Vec2)>,
     was_down: bool,
     prev_pos: Option<Vec2>,
@@ -209,6 +213,8 @@ impl Default for Balls {
             next_id: 0,
             seed: None,
             drag: None,
+            drag_at: Vec2::ZERO,
+            layout: Layout::default(),
             pressed: None,
             was_down: false,
             prev_pos: None,
@@ -239,6 +245,11 @@ fn sign(v: f64) -> f64 {
 impl Balls {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The monitors, for balls that go from one to another.
+    pub fn set_layout(&mut self, layout: &Layout) {
+        self.layout = layout.clone();
     }
 
     // ---- lookups ----
@@ -637,7 +648,7 @@ impl Balls {
 
     fn read_pointer(&mut self, dt: f64, pointer: &PointerInput) {
         self.pointer_v = match (pointer.pos, self.prev_pos) {
-            (Some(pos), Some(prev)) => self.pointer_v * 0.5 + (pos - prev) * (0.5 / dt),
+            (Some(pos), Some(prev)) => self.pointer_v * 0.5 + (self.layout.seen_from(prev, pos) - prev) * (0.5 / dt),
             _ => Vec2::ZERO,
         };
         self.prev_pos = pointer.pos;
@@ -677,10 +688,22 @@ impl Balls {
     fn lift(&mut self, id: u64, pos: Vec2) {
         let Some(i) = self.idx(id) else { return };
         let b = &mut self.list[i];
-        self.drag = Some(Drag { id, grab: b.c - pos });
         b.support = Support::Air;
         b.v = Vec2::ZERO;
         b.thrown = false;
+        let (c, near) = (b.c, self.layout.seen_from(b.c, pos));
+        self.drag = Some(Drag { id, grab: c - near });
+        self.drag_at = pos;
+        self.put_stack(i, c + (pos - near));
+    }
+
+    /// Moves ball `i` to `c` with everything that rests on it.
+    fn put_stack(&mut self, i: usize, c: Vec2) {
+        let shift = c - self.list[i].c;
+        for k in self.stack(i) {
+            self.list[k].c = self.list[k].c + shift;
+        }
+        self.list[i].c = c;
     }
 
     /// Button released (idempotent): a click on a snowman asks for the card,
@@ -695,6 +718,7 @@ impl Balls {
         }
         let Some(drag) = self.drag.take() else { return };
         let Some(i) = self.idx(drag.id) else { return };
+        self.put_stack(i, self.layout.resolve(self.drag_at, self.list[i].c));
         let speed = self.list[i].v.len();
         if speed > THROW_MAX {
             self.list[i].v = self.list[i].v * (THROW_MAX / speed);
@@ -758,12 +782,16 @@ impl Balls {
     /// 3.5A.
     fn advance_dragged(&mut self, i: usize, dt: f64, drag: Drag, pointer: &PointerInput) {
         let b = &mut self.list[i];
-        let before = b.c;
+        let mut way = Vec2::ZERO;
         if let Some(pos) = pointer.pos {
+            // The way of the cursor, not the step between the points of two
+            // monitors.
+            way = self.layout.seen_from(self.drag_at, pos) + drag.grab - b.c;
             b.c = pos + drag.grab;
+            self.drag_at = pos;
         }
-        b.v = b.v * 0.5 + (b.c - before) * (0.5 / dt);
-        b.angle -= (b.c.x - before.x) / b.r;
+        b.v = b.v * 0.5 + way * (0.5 / dt);
+        b.angle -= way.x / b.r;
         b.hidden = false;
     }
 
@@ -806,6 +834,7 @@ impl Balls {
         let nudge = self.nudge(i, pointer, riders);
         let plough = self.plough;
         let b = &mut self.list[i];
+        let from = b.c;
         let lvx = ledge.velocity.x;
         b.v.x = match nudge {
             Some(vx) => vx,
@@ -827,6 +856,7 @@ impl Balls {
         b.hidden = !ledge.shown || ledge.is_blocked(b.c.x);
         if b.c.x < ledge.min_x || b.c.x > ledge.max_x {
             b.support = Support::Air;
+            b.c = self.layout.resolve(from, b.c);
         }
     }
 
@@ -897,11 +927,12 @@ impl Balls {
         {
             let b = &mut self.list[i];
             b.v.y -= GRAVITY * dt;
-            b.c = b.c + b.v * dt;
+            b.c = self.layout.resolve(prev, b.c + b.v * dt);
             b.angle -= b.v.x * dt / b.r * 0.3;
             b.hidden = false;
         }
         let (c, v) = (self.list[i].c, self.list[i].v);
+        let prev = self.layout.seen_from(c, prev);
         if self.list[i].thrown && v.len() > THROWN_HIT {
             let hit = (0..self.list.len()).find(|&k| {
                 let o = &self.list[k];
@@ -1082,11 +1113,13 @@ impl Balls {
         let held = &held;
         let live =
             |first: bool| self.list.iter().enumerate().filter(move |(i, b)| !b.gone && held.contains(i) == first);
-        for (_, b) in live(false).chain(live(true)) {
+        for (i, b) in live(false).chain(live(true)) {
+            let home = if held.contains(&i) { self.drag_at } else { self.list[self.bottom_of(i)].c };
             let side = panel_size(b.drawn.decor, b.drawn.r);
             out.push(Sprite {
                 key: SpriteKey::new(Owner::Ball, b.id),
                 frame: Frame::new(b.c.x - side / 2.0, b.c.y - side / 2.0, side, side),
+                home,
                 // 3.7: every ball window is ordered front (topmost).
                 z: ZBand::Front,
                 hit: if b.hidden { HitMode::Never } else { HitMode::Alpha },

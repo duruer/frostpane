@@ -1,7 +1,7 @@
 //! Small shared helpers: easing, pixmap sizing, sprite construction.
 
 use crate::StageScreen;
-use fp_core::geom::Frame;
+use fp_core::geom::{Frame, Vec2};
 use fp_core::scene::{HitMode, Owner, Sprite, SpriteKey, ZBand};
 use fp_paint::tiny_skia::Pixmap;
 
@@ -32,16 +32,16 @@ pub(crate) fn find_screen(list: &[StageScreen], frame: Frame) -> Option<&StageSc
     list.iter().find(|s| s.frame == frame)
 }
 
-/// One sprite record.
+/// One sprite record; `home` is a point of the monitor that shows it.
 pub(crate) fn sprite(
     owner: Owner,
     id: u64,
-    frame: Frame,
+    (frame, home): (Frame, Vec2),
     (z, hit): (ZBand, HitMode),
     rev: u64,
     opacity: f64,
 ) -> Sprite {
-    Sprite { key: SpriteKey::new(owner, id), frame, z, hit, rev, opacity: opacity as f32 }
+    Sprite { key: SpriteKey::new(owner, id), frame, home, z, hit, rev, opacity: opacity as f32 }
 }
 
 /// `sin(pi * (t mod every) / lasting)` while inside the pulse, else 0.

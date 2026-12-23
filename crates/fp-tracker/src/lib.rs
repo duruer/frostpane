@@ -864,7 +864,7 @@ mod tests {
 
     #[test]
     fn scaled_second_screen() {
-        // b at 200 %: points (500, 0, 1000, 800), Y up from the primary bottom.
+        // b at 200 %: points (1001, -401, 1000, 800), beside a and lower.
         let l = Layout::new(vec![
             mon("a", PixelRect::new(0, 0, 1000, 800), true),
             MonitorInfo { scale: 2.0, ..mon("b", PixelRect::new(1000, 0, 3000, 1600), false) },
@@ -873,7 +873,7 @@ mod tests {
         let w = listed(1, PixelRect::new(1200, 400, 1600, 1000));
         let shelf = [PixelRect::new(1000, 1520, 3000, 1600)];
         let r = run(&mut t, 1.0, &l, vec![w], &shelf);
-        assert_eq!(r.screens[1].frame, Frame::new(500.0, 0.0, 1000.0, 800.0));
+        assert_eq!(r.screens[1].frame, Frame::new(1001.0, -401.0, 1000.0, 800.0));
         // not on a: no surface there, and the b shelf does not intersect a
         assert!(r.screens[0].surfaces.is_empty());
         let s = &r.screens[1].surfaces;

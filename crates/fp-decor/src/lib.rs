@@ -17,6 +17,7 @@ mod art;
 mod motion;
 mod render;
 
+use fp_core::desktop::Layout;
 use fp_core::geom::{Frame, Vec2};
 use fp_core::rng::{Lcg64, Rng, mix_seed};
 use fp_core::scene::{HitMode, Owner, PointerInput, Sprite, SpriteKey, ZBand};
@@ -336,7 +337,11 @@ pub struct Decorations {
     hover: Option<u64>,
     armed: Option<u64>,
     gesture: Option<Gesture>,
+    /// A point of the monitor the pressed item is drawn on: the item, or the
+    /// cursor once it is moved.
+    home: Vec2,
     screens: Vec<Frame>,
+    layout: Layout,
 }
 
 impl Decorations {
@@ -398,6 +403,16 @@ impl Decorations {
             it.p.center = c;
         }
         moved
+    }
+
+    /// The monitors, for drags from one to another.
+    pub fn set_layout(&mut self, layout: &Layout) {
+        self.layout = layout.clone();
+    }
+
+    /// The cursor as the monitor of item `it` counts it.
+    fn cursor_at(&self, it: &Item, pos: Vec2) -> Vec2 {
+        self.layout.seen_from(it.p.center, pos)
     }
 
     fn live_item(&self, id: u64) -> Option<&Item> {
@@ -547,8 +562,11 @@ impl Decorations {
     /// Keeps the hovered item while the cursor stays in its frame, else
     /// takes the host's alpha-tested pick (3.5 Track).
     fn track(&mut self, pointer: &PointerInput) {
-        let keep =
-            self.hover.and_then(|h| self.live_item(h)).zip(pointer.pos).is_some_and(|(it, p)| it.p.frame().contains(p));
+        let keep = self
+            .hover
+            .and_then(|h| self.live_item(h))
+            .zip(pointer.pos)
+            .is_some_and(|(it, p)| it.p.frame().contains(self.cursor_at(it, p)));
         if keep {
             return;
         }
@@ -563,6 +581,10 @@ impl Decorations {
         let (Some(pos), Some(id)) = (pointer.pos, self.hover) else { return };
         let Some(i) = self.index(id) else { return };
         let p = self.items[i].p.clone();
+        let grabbed = pos;
+        let pos = self.cursor_at(&self.items[i], pos);
+        let from = p.center + (grabbed - pos);
+        self.home = p.center;
         let f = p.frame();
         if !f.contains(pos) {
             return;
@@ -584,7 +606,7 @@ impl Decorations {
                 let s0 = p.strand.unwrap_or(Strand::LIGHTS);
                 Gesture::Stretch { id, grip, start: pos, s0, last: s0, left: f.x, right: f.max_x(), top: f.max_y() }
             }
-            None => Gesture::Move { id, start: pos, from: p.center, moved: false },
+            None => Gesture::Move { id, start: grabbed, from, moved: false },
         });
     }
 
@@ -592,17 +614,19 @@ impl Decorations {
         let (Some(pos), Some(g)) = (pointer.pos, self.gesture) else { return };
         let Some(i) = self.index(g.id()) else { return };
         let it = &mut self.items[i];
+        let near = self.layout.seen_from(self.home, pos);
         match g {
             Gesture::Move { id, start, from, moved } => {
                 let d = pos - start;
                 if moved || d.len() > 2.0 {
                     it.p.center = from + d;
+                    self.home = pos;
                     self.gesture = Some(Gesture::Move { id, start, from, moved: true });
                 }
             }
             Gesture::Resize { start, zoom0, left, top, .. } => {
                 let (bw, bh) = it.p.box_size();
-                let (dx, dy) = (pos.x - start.x, pos.y - start.y);
+                let (dx, dy) = (near.x - start.x, near.y - start.y);
                 let z = (zoom0 * (1.0 + (dx - dy) / (bw + bh))).clamp(ZOOM_MIN, ZOOM_MAX);
                 if (z - it.p.zoom).abs() > 0.004 {
                     it.p.zoom = z;
@@ -611,7 +635,7 @@ impl Decorations {
                 }
             }
             Gesture::Stretch { id, grip, start, s0, last, left, right, top } => {
-                let (dx, dy) = (pos.x - start.x, pos.y - start.y);
+                let (dx, dy) = (near.x - start.x, near.y - start.y);
                 let mut next = s0;
                 match grip {
                     0 => next.length -= dx,
@@ -639,6 +663,7 @@ impl Decorations {
         if let Some(id) = self.armed.take() {
             let inside = self.live_item(id).zip(pointer.pos).is_some_and(|(it, pos)| {
                 let f = it.p.frame();
+                let pos = self.cursor_at(it, pos);
                 let (bx, by) = render::button_center(it.p.kind, it.p.strand, it.p.zoom);
                 (pos.x - f.x - bx).abs() <= 13.0 && (pos.y - f.y - by).abs() <= 13.0
             });
@@ -648,6 +673,10 @@ impl Decorations {
             return inside;
         }
         let Some(g) = self.gesture.take() else { return false };
+        if let Some(i) = self.index(g.id()) {
+            let p = &mut self.items[i].p;
+            p.center = self.layout.resolve(self.home, p.center);
+        }
         let save = match g {
             Gesture::Move { id, moved: true, .. } => {
                 let screens = self.screens.clone();
@@ -675,9 +704,11 @@ impl Decorations {
                 None if active => (HitMode::Always, 1.0),
                 None => (HitMode::Alpha, 1.0),
             };
+            let held = self.gesture.is_some_and(|g| g.id() == id);
             out.push(Sprite {
                 key: SpriteKey::new(Owner::Decoration, id),
                 frame: it.p.frame(),
+                home: if held { self.home } else { it.p.center },
                 z: ZBand::Desktop,
                 hit,
                 rev: it.rev,

@@ -196,7 +196,14 @@ impl Santa {
     pub(crate) fn sprites(&self, rev: u64, out: &mut Vec<Sprite>) {
         if let Some(r) = &self.run {
             let alpha = if r.shown { 1.0 } else { 0.0 };
-            out.push(sprite(Owner::Character, 1, window(r), (ZBand::Front, HitMode::Never), rev, alpha));
+            out.push(sprite(
+                Owner::Character,
+                1,
+                (window(r), r.screen.center()),
+                (ZBand::Front, HitMode::Never),
+                rev,
+                alpha,
+            ));
         }
     }
 

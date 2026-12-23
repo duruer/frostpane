@@ -163,8 +163,8 @@ impl<B: Backend> Core<B> {
                 created = true;
             }
             self.order.push(s.key);
-            let scale = logic::sane_scale(layout.at_point(s.frame.center()).map(|sc| sc.scale()).unwrap_or(1.0));
-            let rect = layout.frame_to_pixels(s.frame);
+            let scale = logic::sane_scale(layout.at_point(s.home).map(|sc| sc.scale()).unwrap_or(1.0));
+            let rect = layout.frame_to_pixels(s.home, s.frame);
             let alpha = logic::opacity_byte(s.opacity);
 
             let band_changed = {
@@ -527,7 +527,7 @@ impl Drop for LayeredHost {
 mod tests {
     use super::*;
     use fp_core::desktop::MonitorInfo;
-    use fp_core::geom::Frame;
+    use fp_core::geom::{Frame, Vec2};
     use fp_core::scene::Owner;
 
     #[derive(Default)]
@@ -613,6 +613,7 @@ mod tests {
         Sprite {
             key: SpriteKey::new(Owner::Ball, id),
             frame: Frame::new(x, y, 20.0, 20.0),
+            home: Vec2::new(x, y),
             z,
             hit,
             rev: 1,
@@ -1037,5 +1038,41 @@ mod tests {
         c.clear();
         assert_eq!(log(&mut c).iter().filter(|s| s.starts_with("destroy")).count(), 2);
         assert!(c.entries.is_empty());
+    }
+
+    /// A 1920x1080 monitor at 100% and a 3840x2160 one at 200% to its right.
+    /// Points: `(0, 0, 1920, 1080)` and `(1921, -541, 1920, 1080)`.
+    fn two_scales() -> Layout {
+        let mon = |id: &str, px: PixelRect, scale: f64| MonitorInfo {
+            id: id.into(),
+            name: id.into(),
+            pixels: px,
+            work: px,
+            scale,
+            primary: px.left == 0,
+        };
+        Layout::new(vec![
+            mon("a", PixelRect::new(0, 0, 1920, 1080), 1.0),
+            mon("b", PixelRect::new(1920, 0, 5760, 2160), 2.0),
+        ])
+    }
+
+    #[test]
+    fn a_window_goes_to_the_monitor_of_its_home() {
+        let mut c = Core::new(Mock::default());
+        let l = two_scales();
+        let mut s = [sprite(1, ZBand::Front, HitMode::Alpha, 1961.0, 89.0)];
+        let show = |c: &mut Core<Mock>, s: &[Sprite]| {
+            let paint = &mut |_, k: f32| Some(solid_pm((20.0 * k) as u32, (20.0 * k) as u32));
+            c.sync(s, &l, paint, Instant::now());
+            c.entries[&s[0].key].rect()
+        };
+        assert_eq!(show(&mut c, &s), PixelRect::new(2000, 860, 2040, 900));
+        assert_eq!(c.hit(Some((2010, 870))), Some(s[0].key));
+        assert_eq!(c.hit(Some((1970, 970))), None);
+        // Dragged by a cursor still on the first monitor: that one places it.
+        s[0].frame = Frame::new(1915.0, 100.0, 20.0, 20.0);
+        s[0].home = Vec2::new(1919.0, 110.0);
+        assert_eq!(show(&mut c, &s), PixelRect::new(1915, 960, 1935, 980));
     }
 }

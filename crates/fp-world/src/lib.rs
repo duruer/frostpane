@@ -195,6 +195,7 @@ pub struct World {
     decor_dirty: bool,
     decor_loaded: bool,
     decor_frames: Vec<Frame>,
+    layout: Layout,
     riders: Vec<Rider>,
     /// The train station bubble should be on screen.
     station_open: bool,
@@ -235,6 +236,7 @@ impl World {
             decor_dirty: false,
             decor_loaded: false,
             decor_frames: Vec::new(),
+            layout: Layout::default(),
             riders: Vec::new(),
             station_open: false,
             queued: 0,
@@ -379,6 +381,7 @@ impl World {
         let dt = self.last.map_or(FIRST_DT, |l| (now - l).min(MAX_DT));
         self.last = Some(now);
         self.sync_settings(input.settings, out);
+        self.sync_layout(input.layout);
         if !self.started || input.snowing != self.on {
             self.run(input.snowing, now, out);
         }
@@ -442,6 +445,17 @@ impl World {
             self.put(out, KEY_SNOWMEN, Value::Array(Vec::new()));
         }
         self.snowballs = s.snowballs;
+    }
+
+    /// Hands the monitors to everything that can be dragged across them.
+    fn sync_layout(&mut self, layout: &Layout) {
+        if self.layout != *layout {
+            self.layout = layout.clone();
+            self.balls.set_layout(layout);
+            self.grove.set_layout(layout);
+            self.decor.set_layout(layout);
+            self.visitors.set_layout(layout);
+        }
     }
 
     /// Snowmen held for a pending weather are forgotten once it is known not

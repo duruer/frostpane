@@ -145,7 +145,7 @@ impl Plough {
             let x = if r.way > 0.0 { r.front - TIP } else { r.front - (W - TIP) };
             let frame = Frame::new(x, r.bottom, W, H);
             let z = if r.behind { ZBand::UnderDock } else { ZBand::Front };
-            out.push(sprite(Owner::Character, 2, frame, (z, HitMode::Never), rev, r.alpha));
+            out.push(sprite(Owner::Character, 2, (frame, r.screen.center()), (z, HitMode::Never), rev, r.alpha));
         }
     }
 

@@ -1,5 +1,6 @@
 use super::*;
-use fp_core::geom::Rect4;
+use fp_core::desktop::MonitorInfo;
+use fp_core::geom::{PixelRect, Rect4};
 use fp_core::surface::{ScreenSnap, Surface};
 use fp_snowman::{Face, Hat};
 use serde_json::json;
@@ -1587,5 +1588,151 @@ fn restore_never_stacks_snowmen_into_one_spot() {
                 assert!(men.iter().any(|m| m.2 == x), "the one at home stays: {men:?}");
             }
         }
+    }
+}
+
+// ---- monitors with different scales ----
+
+/// A 1920x1080 monitor at 100% and a 3840x2160 one at 200% to its right.
+/// Points: `(0, 0, 1920, 1080)` and `(1921, -541, 1920, 1080)`.
+fn two_scales() -> Layout {
+    let mon = |id: &str, px: PixelRect, scale: f64| MonitorInfo {
+        id: id.into(),
+        name: id.into(),
+        pixels: px,
+        work: px,
+        scale,
+        primary: px.left == 0,
+    };
+    Layout::new(vec![
+        mon("a", PixelRect::new(0, 0, 1920, 1080), 1.0),
+        mon("b", PixelRect::new(1920, 0, 5760, 2160), 2.0),
+    ])
+}
+
+impl Sim {
+    fn two_scales() -> Sim {
+        let l = two_scales();
+        let snaps: Vec<ScreenSnap> = l
+            .screens()
+            .iter()
+            .map(|s| ScreenSnap { frame: s.points, shown: true, ground: true, surfaces: vec![] })
+            .collect();
+        let mut s = Sim::screens(&snaps);
+        s.balls.set_layout(&l);
+        s
+    }
+    fn point_at(&mut self, px: f64, py: f64, down: bool, hot: Option<u64>) {
+        let p = two_scales().to_points(px, py);
+        self.ptr = ptr(p.x, p.y, down, hot);
+        self.step(1);
+    }
+    /// Pixel of the middle of ball `id`'s window.
+    fn pixel(&self, id: u64) -> (f64, f64) {
+        let mut v = Vec::new();
+        self.balls.sprites(&mut v);
+        let s = v.iter().find(|s| s.key.id() == id).unwrap();
+        let l = two_scales();
+        l.at_point(s.home).unwrap().to_pixels(s.frame.center())
+    }
+}
+
+#[test]
+fn a_dragged_ball_follows_the_cursor_to_the_other_monitor() {
+    let mut s = Sim::two_scales();
+    let base = s.put(1800.0, 300.0, 20.0, Support::Air);
+    let rider = s.put(1800.0, 334.0, 14.0, Support::Ball(base));
+    // Held 10 pt right of its middle.
+    s.point_at(1810.0, 780.0, true, Some(base));
+    for px in (1814..=2030).step_by(4) {
+        s.point_at(f64::from(px), 780.0, true, None);
+        let grab = if px < 1920 { 10.0 } else { 20.0 };
+        let (x, y) = s.pixel(base);
+        assert!((x - (f64::from(px) - grab)).abs() < 1e-6 && (y - 780.0).abs() < 1e-6, "{px}: {x},{y}");
+        // The one on top stays right above it.
+        let (rx, ry) = s.pixel(rider);
+        assert!((rx - x).abs() < 1e-6 && ry < y && y - ry < 80.0, "{px}: {rx},{ry}");
+        // 4 px a step is slow: crossing is no throw.
+        assert!(s.ball(base).v.len() < 300.0, "{px}: {:?}", s.ball(base).v);
+        assert!(s.balls.pointer_v.len() < 300.0);
+    }
+}
+
+#[test]
+fn a_ball_let_go_over_the_border_stays_where_it_is() {
+    let mut s = Sim::two_scales();
+    let base = s.put(1900.0, 300.0, 20.0, Support::Air);
+    let rider = s.put(1900.0, 334.0, 14.0, Support::Ball(base));
+    // The cursor stays on the first monitor, the ball's middle does not.
+    s.point_at(1900.0, 780.0, true, Some(base));
+    s.balls.drag.as_mut().unwrap().grab = Vec2::new(16.0, 0.0);
+    s.point_at(1910.0, 780.0, true, None);
+    s.point_at(1910.0, 780.0, true, None);
+    assert_eq!(s.pixel(base), (1926.0, 780.0));
+    s.balls.list[0].v = Vec2::ZERO;
+    s.point_at(1910.0, 780.0, false, None);
+    let l = two_scales();
+    let c = s.ball(base).c;
+    assert_eq!(l.at_point(c).unwrap().info.id, "b");
+    let (x, y) = l.to_pixels(c);
+    assert!((x - 1926.0).abs() < 1.0 && (y - 780.0).abs() < 2.0, "{x},{y}");
+    assert!((s.ball(rider).c.x - c.x).abs() < 1e-6);
+}
+
+#[test]
+fn a_ball_picked_up_across_the_border_does_not_jump() {
+    let mut s = Sim::two_scales();
+    let l = two_scales();
+    // Its middle is 4 px inside the second monitor, the cursor on the first.
+    let c = l.to_points(1924.0, 780.0);
+    let id = s.put(c.x, c.y, 20.0, Support::Air);
+    s.point_at(1915.0, 780.0, true, Some(id));
+    let (x, y) = s.pixel(id);
+    // Half as large now, held at the same spot.
+    assert!((x - 1919.5).abs() < 0.01 && (y - 780.0).abs() < 0.01, "{x},{y}");
+    assert!(s.ball(id).v.len() < 1.0, "{:?}", s.ball(id).v);
+}
+
+#[test]
+fn a_thrown_or_rolling_ball_crosses_the_border_without_a_jump() {
+    let l = two_scales();
+    let mut s = Sim::two_scales();
+    let id = s.put(1850.0, 500.0, 20.0, Support::Air);
+    s.balls.list[0].v = Vec2::new(600.0, 200.0);
+    let mut last = l.to_pixels(s.ball(id).c);
+    for _ in 0..20 {
+        s.step(1);
+        let now = l.to_pixels(s.ball(id).c);
+        assert!((now.0 - last.0).abs() < 45.0 && (now.1 - last.1).abs() < 45.0, "{last:?} to {now:?}");
+        last = now;
+    }
+    assert!(last.0 > 2000.0);
+    // Off the end of the floor of the first monitor, onto the second one.
+    let mut s = Sim::two_scales();
+    let id = s.put(1910.0, 24.0, 20.0, Support::Ledge(gkey()));
+    s.balls.list[0].v = Vec2::new(900.0, 0.0);
+    let from = l.to_pixels(s.ball(id).c);
+    s.step(1);
+    let to = l.to_pixels(s.ball(id).c);
+    assert_eq!(s.ball(id).support, Support::Air);
+    assert!(to.0 > 1920.0 && to.0 - from.0 < 20.0 && (to.1 - from.1).abs() < 1.0, "{from:?} to {to:?}");
+}
+
+#[test]
+fn snowmen_saved_at_the_old_places_of_the_monitors_come_back() {
+    let l = two_scales();
+    let record = |place: i64, across: f64| {
+        json!({"Place": place, "Id": 0, "Owner": "", "Middle": 0.0, "Top": 0.0, "ScreenX": 960.0, "ScreenY": 0.0,
+               "Across": across, "Radii": TALL})
+    };
+    let mut s = Sim::two_scales();
+    // The second monitor used to be at 960..2880.
+    s.balls.restore(&json!([record(0, 1000.0), record(0, 2700.0), record(1, 1100.0)]), s.now);
+    s.step(((DOCK_PATIENCE + 1.0) / DT) as usize);
+    let men = s.snowmen();
+    assert_eq!(men.len(), 3);
+    for (id, _, _) in men {
+        let c = s.ball(id).c;
+        assert!(l.screens().iter().any(|m| m.points.contains(c)), "{c:?}");
     }
 }

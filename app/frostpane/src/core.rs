@@ -345,16 +345,19 @@ fn publish_screens(feed: &SnowFeed, screens: &[ScreenSnap]) {
 }
 
 /// Qualifying top-level windows as global-point frames (decorations 3.3):
-/// the tracker filter, then DWM bounds converted from pixels.
+/// the tracker filter, then DWM bounds converted from pixels, one frame for
+/// each monitor the window is on.
 fn window_obstacles(layout: &Layout, windows: &[fp_tracker::WindowInfo]) -> Vec<Frame> {
     windows
         .iter()
         .filter_map(fp_tracker::filter)
-        .map(|l| {
-            let b = l.bounds;
-            let a = layout.to_points(f64::from(b.left), f64::from(b.bottom));
-            let c = layout.to_points(f64::from(b.right), f64::from(b.top));
-            Frame::new(a.x.min(c.x), a.y.min(c.y), (c.x - a.x).abs(), (c.y - a.y).abs())
+        .flat_map(|l| {
+            layout.screens().iter().filter_map(move |s| {
+                let (b, p) = (l.bounds, s.info.pixels);
+                let part =
+                    PixelRect::new(b.left.max(p.left), b.top.max(p.top), b.right.min(p.right), b.bottom.min(p.bottom));
+                (!part.is_empty()).then(|| s.map(part))
+            })
         })
         .collect()
 }
@@ -2507,6 +2510,27 @@ mod tests {
         let hidden = fp_tracker::WindowInfo { hwnd: 2, visible: false, ..shown.clone() };
         let got = window_obstacles(&l, &[shown, hidden]);
         assert_eq!(got, vec![Frame::new(100.0, 480.0, 400.0, 400.0)]);
+    }
+
+    #[test]
+    fn a_window_on_two_monitors_is_an_obstacle_on_both() {
+        let mon = |left: i32, right, bottom, scale| MonitorInfo {
+            id: left.to_string(),
+            name: "A".into(),
+            pixels: PixelRect::new(left, 0, right, bottom),
+            work: PixelRect::new(left, 0, right, bottom),
+            scale,
+            primary: left == 0,
+        };
+        let l = Layout::new(vec![mon(0, 1920, 1080, 1.0), mon(1920, 5760, 2160, 2.0)]);
+        let window = fp_tracker::WindowInfo {
+            hwnd: 1,
+            visible: true,
+            bounds: Some(PixelRect::new(1820, 200, 2120, 600)),
+            ..Default::default()
+        };
+        let got = window_obstacles(&l, &[window]);
+        assert_eq!(got, vec![Frame::new(1820.0, 480.0, 100.0, 400.0), Frame::new(1921.0, 239.0, 100.0, 200.0)]);
     }
 
     #[test]

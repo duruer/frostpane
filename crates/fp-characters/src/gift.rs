@@ -3,6 +3,7 @@
 use crate::art::{c, disc};
 use crate::util::{canvas, sprite};
 use crate::{StageScreen, StepCtx};
+use fp_core::desktop::Layout;
 use fp_core::geom::{Frame, Vec2};
 use fp_core::scene::{HitMode, Owner, Sprite, SpriteKey, ZBand};
 use fp_paint::tiny_skia::Pixmap;
@@ -29,6 +30,8 @@ pub struct GiftBox {
     was_down: bool,
     alpha: f64,
     now: f64,
+    /// The cursor, while the box is dragged.
+    home: Option<Vec2>,
 }
 
 /// Floor for a gift standing at `x`.
@@ -52,6 +55,7 @@ impl GiftBox {
             was_down: false,
             alpha: 1.0,
             now: 0.0,
+            home: None,
         }
     }
 
@@ -60,12 +64,11 @@ impl GiftBox {
     }
 
     /// Returns the open point when the gift was clicked open.
-    pub(crate) fn step(&mut self, c: &StepCtx<'_>) -> Option<Vec2> {
+    pub(crate) fn step(&mut self, c: &StepCtx<'_>, layout: &Layout) -> Option<Vec2> {
         self.now = c.now;
         let list = c.visit_screens;
-        let Some(screen) =
-            list.iter().find(|s| s.frame.min_x() <= self.x && self.x <= s.frame.max_x()).or(list.first())
-        else {
+        let under = |x: f64| list.iter().find(|s| s.frame.min_x() <= x && x <= s.frame.max_x()).or(list.first());
+        let Some(screen) = under(self.x) else {
             self.alpha = 0.0;
             return None;
         };
@@ -79,7 +82,7 @@ impl GiftBox {
         if let (true, false, Some(pos)) = (down, self.was_down, p.pos)
             && p.hot == Some(SpriteKey::new(Owner::Gift, GIFT_ID))
         {
-            self.press = Some((pos, Vec2::new(self.x - pos.x, self.bottom - pos.y)));
+            self.press = Some((pos, self.position() - layout.seen_from(self.position(), pos)));
         }
         if down {
             if let (Some((start, grab)), Some(pos)) = (self.press, p.pos) {
@@ -90,6 +93,7 @@ impl GiftBox {
                 if self.dragging {
                     self.x = pos.x + grab.x;
                     self.bottom = pos.y + grab.y;
+                    self.home = Some(pos);
                 }
             }
         } else if self.press.take().is_some() {
@@ -97,13 +101,18 @@ impl GiftBox {
                 self.dragging = false;
                 self.held = false;
                 self.fall = 0.0;
+                if let Some(home) = self.home.take() {
+                    let p = layout.resolve(home, self.position());
+                    (self.x, self.bottom) = (p.x, p.y);
+                }
             } else {
                 opened = Some(Vec2::new(self.x, self.bottom + 24.0));
             }
         }
         self.was_down = down;
         if !self.held {
-            let f = floor(screen, self.x);
+            // A drag may have ended on another screen.
+            let f = floor(under(self.x).unwrap_or(screen), self.x);
             self.fall -= GRAVITY * c.dt.max(0.0);
             self.bottom += self.fall * c.dt.max(0.0);
             if self.bottom <= f {
@@ -116,7 +125,14 @@ impl GiftBox {
 
     pub(crate) fn sprite(&self, rev: u64) -> Sprite {
         let frame = Frame::new(self.x - SIZE / 2.0, self.bottom, SIZE, SIZE);
-        sprite(Owner::Gift, GIFT_ID, frame, (ZBand::Front, HitMode::Always), rev, self.alpha)
+        sprite(
+            Owner::Gift,
+            GIFT_ID,
+            (frame, self.home.unwrap_or(frame.center())),
+            (ZBand::Front, HitMode::Always),
+            rev,
+            self.alpha,
+        )
     }
 
     pub(crate) fn paint(&self, scale: f32) -> Option<Pixmap> {
@@ -154,6 +170,8 @@ impl GiftBox {
 mod tests {
     use super::*;
     use fp_core::clock::WallTime;
+    use fp_core::desktop::MonitorInfo;
+    use fp_core::geom::PixelRect;
     use fp_core::scene::PointerInput;
 
     fn screen(dock: Option<(f64, f64, f64)>, shown: bool) -> StageScreen {
@@ -161,6 +179,16 @@ mod tests {
     }
 
     fn step(g: &mut GiftBox, screens: &[StageScreen], ptr: &PointerInput, now: f64) -> Option<Vec2> {
+        step_on(g, &Layout::default(), screens, ptr, now)
+    }
+
+    fn step_on(
+        g: &mut GiftBox,
+        layout: &Layout,
+        screens: &[StageScreen],
+        ptr: &PointerInput,
+        now: f64,
+    ) -> Option<Vec2> {
         let c = StepCtx {
             now,
             dt: 1.0 / 60.0,
@@ -170,7 +198,7 @@ mod tests {
             shown_screens: screens,
             pointer: ptr,
         };
-        g.step(&c)
+        g.step(&c, layout)
     }
 
     #[test]
@@ -252,5 +280,57 @@ mod tests {
         step(&mut g, &screens, &press, 9.2);
         let at = step(&mut g, &screens, &PointerInput::default(), 9.3).expect("opened");
         assert_eq!(at, Vec2::new(p.x, p.y + 24.0));
+    }
+
+    /// A 1920x1080 monitor at 100% and a 3840x2160 one at 200% to its right.
+    /// Points: `(0, 0, 1920, 1080)` and `(1921, -541, 1920, 1080)`.
+    fn two_scales() -> Layout {
+        let mon = |id: &str, px: PixelRect, scale: f64| MonitorInfo {
+            id: id.into(),
+            name: id.into(),
+            pixels: px,
+            work: px,
+            scale,
+            primary: px.left == 0,
+        };
+        Layout::new(vec![
+            mon("a", PixelRect::new(0, 0, 1920, 1080), 1.0),
+            mon("b", PixelRect::new(1920, 0, 5760, 2160), 2.0),
+        ])
+    }
+
+    #[test]
+    fn a_dragged_box_follows_the_cursor_to_the_other_monitor() {
+        let l = two_scales();
+        let screens: Vec<StageScreen> =
+            l.screens().iter().map(|s| StageScreen { frame: s.points, shown: true, dock: None }).collect();
+        let hot = Some(SpriteKey::new(Owner::Gift, GIFT_ID));
+        let at = |px: f64, down: bool| PointerInput {
+            pos: Some(l.to_points(px, 700.0)),
+            left_down: down,
+            right_down: false,
+            hot,
+        };
+        let mut g = GiftBox::new(Vec2::new(1880.0, 360.0));
+        g.was_down = false;
+        for (i, px) in (1880..=2000).step_by(8).enumerate() {
+            step_on(&mut g, &l, &screens, &at(f64::from(px), true), i as f64 / 60.0);
+            if i > 0 {
+                let s = g.sprite(1);
+                let (x, y) = l.at_point(s.home).unwrap().to_pixels(g.position());
+                let up = if px < 1920 { 1.0 } else { 2.0 };
+                assert!((x - f64::from(px)).abs() < 1e-6 && (y - 700.0).abs() < 21.0 * up, "{px}: {x},{y}");
+            }
+        }
+        // Let go with the cursor on the first monitor and the box past it.
+        step_on(&mut g, &l, &screens, &at(1915.0, true), 1.0);
+        g.x += 10.0;
+        step_on(&mut g, &l, &screens, &at(1915.0, false), 1.1);
+        assert_eq!(l.at_point(g.position()).unwrap().info.id, "b");
+        assert_eq!(g.home, None);
+        for i in 0..300 {
+            step_on(&mut g, &l, &screens, &PointerInput::default(), 2.0 + f64::from(i) / 60.0);
+        }
+        assert_eq!(g.position().y, screens[1].frame.min_y() + 2.0);
     }
 }
