@@ -937,19 +937,22 @@ impl Grove {
     fn restore_target(&self, s: &SavedTree, now: f64, shelves: &[Shelf]) -> Option<(usize, f64)> {
         let age = now - self.waiting_since;
         let origin = Vec2::new(s.screen_x, s.screen_y);
-        let ground = || {
-            shelves
-                .iter()
-                .position(|h| h.ground && h.key.origin == origin)
-                .or_else(|| shelves.iter().position(|h| h.ground))
+        // The ground of its own screen, else the nearest one to `x`.
+        let ground = |x: f64| {
+            let far = |h: &Shelf| Vec2::new(x, origin.y).dist(Vec2::new(x.max(h.min_x).min(h.max_x), h.key.origin.y));
+            let grounds = || shelves.iter().enumerate().filter(|(_, h)| h.ground);
+            grounds()
+                .find(|(_, h)| h.key.origin == origin)
+                .or_else(|| grounds().min_by(|a, b| far(a.1).total_cmp(&far(b.1))))
+                .map(|(i, _)| (i, x))
         };
         match s.place {
-            PLACE_GROUND => ground().map(|i| (i, s.across)),
+            PLACE_GROUND => ground(s.across),
             PLACE_DOCK => shelves
                 .iter()
                 .position(|h| h.is_dock() && h.key.origin == origin)
                 .map(|i| (i, s.across))
-                .or_else(|| if age >= DOCK_WAIT { ground().map(|i| (i, s.across)) } else { None }),
+                .or_else(|| if age >= DOCK_WAIT { ground(s.across) } else { None }),
             _ => {
                 let same = |h: &Shelf| h.owner == s.owner && !h.ground && !h.is_dock();
                 let exact = shelves.iter().position(|h| h.key.id == SurfaceId::Window(s.id) && same(h));
@@ -969,7 +972,7 @@ impl Grove {
                 exact
                     .or_else(near)
                     .map(|i| (i, s.across + shelves[i].middle))
-                    .or_else(|| if age >= WINDOW_WAIT { ground().map(|i| (i, s.across + s.middle)) } else { None })
+                    .or_else(|| if age >= WINDOW_WAIT { ground(s.across + s.middle) } else { None })
             }
         }
     }

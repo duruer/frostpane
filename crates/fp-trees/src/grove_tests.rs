@@ -757,6 +757,18 @@ fn restore_fallbacks_and_depth_rules() {
 }
 
 #[test]
+fn restore_without_its_screen_takes_the_nearest_ground() {
+    let snaps = [screen_at(0.0, vec![]), screen_at(1000.0, vec![]), screen_at(2000.0, vec![])];
+    // The origin of the last screen changed a little, or its dock is gone.
+    for place in [0, 1] {
+        let mut g = Grove::new(10);
+        g.restore(&json!([{"Place": place, "ScreenX": 1999.0, "ScreenY": 0.5, "Across": 2500.0}]), 0.0);
+        g.step(DT, 1000.0, &snaps, &PointerInput::default(), false, &mut Vec::new());
+        assert_eq!(g.trees.iter().map(|t| t.foot.x).collect::<Vec<_>>(), [2500.0], "{place}");
+    }
+}
+
+#[test]
 fn restore_picks_the_nearest_same_owner_window() {
     let list =
         json!([{"Place": 2, "Id": 1, "Owner": "a.exe", "Middle": 450.0, "Top": 300.0, "Across": 0.0, "Seed": 1}]);

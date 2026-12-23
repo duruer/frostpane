@@ -5,11 +5,13 @@
 //! original layout (Y up, origin at the primary monitor's bottom-left) and is
 //! exact when all monitors share one scale.
 //!
-//! With different scales those frames would overlap, so each monitor gets its
-//! own place instead ([`Axis`]): the primary monitor stays where it is, the
+//! With different scales those frames can overlap. Only then each monitor gets
+//! its own place instead ([`Axis`]): the primary monitor stays where it is, the
 //! others keep their order around it and no two frames touch. A point then
-//! belongs to one monitor only. Points are not continuous across a border in
-//! that case; [`Layout::seen_from`] and [`Layout::resolve`] carry a point over.
+//! belongs to one monitor only. Frames that are apart anyway stay as they are:
+//! there a monitor keeps its points when another one comes or goes, and saved
+//! objects keep their place. Points are not continuous across a border between
+//! different scales; [`Layout::seen_from`] and [`Layout::resolve`] carry a point over.
 
 use crate::geom::{Frame, PixelRect, Vec2};
 
@@ -128,6 +130,12 @@ fn places(monitors: &[MonitorInfo], home: &MonitorInfo, corner: Vec2) -> Vec<Vec
     monitors.iter().map(|m| Vec2::new(x0 + x.at(m.pixels.left), y0 - y.at(m.pixels.bottom))).collect()
 }
 
+/// True when two frames share an area (not only an edge, up to rounding).
+fn collide(frames: &[Frame]) -> bool {
+    let slim = |f: &Frame| f.inset(1e-6, 1e-6);
+    frames.iter().enumerate().any(|(i, a)| frames[i + 1..].iter().any(|b| slim(a).intersects(&slim(b))))
+}
+
 fn one_scale(mut scales: impl Iterator<Item = f64>) -> bool {
     let first = scales.next();
     scales.all(|s| Some(s) == first)
@@ -146,8 +154,15 @@ impl Layout {
         let primary_top = primary.map(|m| m.pixels.height() as f64 / m.scale).unwrap_or(0.0);
         let corner =
             |m: &MonitorInfo| Vec2::new(m.pixels.left as f64 / m.scale, primary_top - m.pixels.bottom as f64 / m.scale);
+        let plain = |m: &MonitorInfo| {
+            let (at, p) = (corner(m), m.pixels);
+            Frame::new(at.x, at.y, p.width() as f64 / m.scale, p.height() as f64 / m.scale)
+        };
+        let mixed = !one_scale(monitors.iter().map(|m| m.scale));
         let corners: Vec<Vec2> = match primary {
-            Some(home) if !one_scale(monitors.iter().map(|m| m.scale)) => places(&monitors, home, corner(home)),
+            Some(home) if mixed && collide(&monitors.iter().map(plain).collect::<Vec<_>>()) => {
+                places(&monitors, home, corner(home))
+            }
             _ => monitors.iter().map(corner).collect(),
         };
         let screens = monitors
@@ -220,9 +235,18 @@ impl Layout {
     /// Pixels -> global points. Unchanged when there are no monitors.
     pub fn to_points(&self, px: f64, py: f64) -> Vec2 {
         match self.at_pixel(px, py) {
-            Some(s) => s.to_points(px, py),
+            Some(s) => self.own_point(s, px, py),
             None => Vec2::new(px, py),
         }
+    }
+
+    /// The point of a pixel on `s`. The top pixel row lies exactly on the edge
+    /// a monitor above may share; with another scale there it is kept inside
+    /// `s`, or the point would be read back with the wrong scale.
+    fn own_point(&self, s: &Screen, px: f64, py: f64) -> Vec2 {
+        let p = s.to_points(px, py);
+        let top = s.points.max_y();
+        if p.y == top && !self.uniform() { Vec2::new(p.x, top - 1e-7) } else { p }
     }
 
     /// Global points -> pixels. Unchanged when there are no monitors.
@@ -247,12 +271,17 @@ impl Layout {
 
     /// The reverse of [`Self::seen_from`]: `q` is counted from the monitor of
     /// `anchor` and may be past its edges. Returns the point of the same pixel
-    /// on the monitor that shows it; `q` itself when none does.
+    /// on the monitor that shows it. When none does, `q` itself, held back at
+    /// the edge if it would be a point of some other monitor.
     pub fn resolve(&self, anchor: Vec2, q: Vec2) -> Vec2 {
         let Some(home) = self.at_point(anchor).filter(|_| !self.uniform()) else { return q };
         let (x, y) = home.to_pixels(q);
         match self.screens.iter().find(|s| s.info.pixels.contains(x, y)) {
-            Some(s) if !std::ptr::eq(s, home) => s.to_points(x, y),
+            Some(s) if !std::ptr::eq(s, home) => self.own_point(s, x, y),
+            None if self.screens.iter().any(|s| !std::ptr::eq(s, home) && s.points.contains(q)) => {
+                let f = home.points.inset(1e-3, 1e-3);
+                Vec2::new(q.x.max(f.min_x()).min(f.max_x()), q.y.max(f.min_y()).min(f.max_y()))
+            }
             _ => q,
         }
     }
@@ -411,22 +440,20 @@ mod tests {
     }
 
     #[test]
-    fn frames_never_touch_and_keep_their_order() {
+    fn frames_never_overlap_and_moved_ones_keep_their_order() {
         for set in arrangements() {
             let l = arranged(&set);
             let main = l.primary().unwrap();
             assert_eq!(main.points, Frame::new(0.0, 0.0, 1920.0 / main.scale(), 1080.0 / main.scale()));
-            if l.uniform() {
-                continue;
-            }
+            let old = |s: &Screen| Vec2::new(f64::from(s.info.pixels.left) / s.scale(), s.points.y);
+            let moved = l.screens().iter().any(|s| s.points.min() != old(s));
             for (i, a) in l.screens().iter().enumerate() {
                 for b in &l.screens()[i + 1..] {
                     let (f, g) = (a.points, b.points);
-                    let apart = f.max_x() < g.min_x()
-                        || g.max_x() < f.min_x()
-                        || f.max_y() < g.min_y()
-                        || g.max_y() < f.min_y();
-                    assert!(apart, "{set:?}: {f:?} meets {g:?}");
+                    assert!(!collide(&[f, g]), "{set:?}: {f:?} meets {g:?}");
+                    if !moved {
+                        continue;
+                    }
                     let (p, q) = (a.info.pixels, b.info.pixels);
                     assert_eq!(p.left < q.left, f.x < g.x, "{set:?}");
                     assert_eq!(p.bottom > q.bottom, f.y < g.y, "{set:?}");
@@ -449,6 +476,33 @@ mod tests {
             let (a, q) = (Vec2::new(10.0, 10.0), Vec2::new(4000.3, -77.7));
             assert_eq!((l.seen_from(a, q), l.resolve(a, q)), (q, q));
         }
+    }
+
+    #[test]
+    fn frames_that_are_apart_do_not_depend_on_each_other() {
+        // A 175% laptop below two 100% monitors.
+        let (main, right, left) =
+            ((0, 0, 2880, 1800, 1.75), (2555, -1440, 2560, 1440, 1.0), (-5, -1440, 2560, 1440, 1.0));
+        let (all, less) = (arranged(&[main, right, left]), arranged(&[main, right]));
+        let top = 1800.0 / 1.75;
+        assert_eq!(all.screens()[1].points, Frame::new(2555.0, top, 2560.0, 1440.0));
+        assert_eq!(all.screens()[2].points, Frame::new(-5.0, top, 2560.0, 1440.0));
+        assert_eq!(less.screens()[1].points, all.screens()[1].points);
+    }
+
+    #[test]
+    fn a_point_no_monitor_shows_never_lands_on_another_one() {
+        // Bottoms aligned: nothing is to the left of the upper half of the second.
+        let l = arranged(&[(0, 0, 1920, 1080, 1.0), (1920, -1080, 3840, 2160, 2.0)]);
+        let from = l.to_points(1960.0, -500.0);
+        let past = Vec2::new(from.x - 40.0, from.y);
+        assert_eq!(l.at_point(past).unwrap().scale(), 1.0);
+        let q = l.resolve(from, past);
+        assert_eq!(l.at_point(q).unwrap().scale(), 2.0, "{q:?}");
+        assert!((q.x - 1921.0).abs() < 0.01 && q.y == from.y, "{q:?}");
+        // Far from every other monitor it may leave the screen.
+        let up = Vec2::new(from.x, 5000.0);
+        assert_eq!(l.resolve(from, up), up);
     }
 
     #[test]
