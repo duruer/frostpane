@@ -194,6 +194,10 @@ impl Platform for Mac {
         ax::ask()
     }
 
+    fn access_granted(&self) -> Option<bool> {
+        Some(ax::trusted())
+    }
+
     /// The screen-parameters notification can come more than once for one
     /// Dock change; a repeat with nothing changed keeps the snow.
     fn rebuild_unchanged_displays(&self) -> bool {

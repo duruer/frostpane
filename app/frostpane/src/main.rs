@@ -18,6 +18,7 @@
 //! `FROSTPANE_LOG` sets the log level.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod access;
 mod args;
 mod core;
 mod crash;
@@ -53,8 +54,6 @@ const DRIVER_MS: u32 = 10;
 const LOGIN_UPTIME_MS: u64 = 300_000;
 /// How long a copy started by an update waits for the old one to exit.
 const UPDATED_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
-/// Settings key: the OS access prompt (`Platform::ask_access`) was shown.
-const KEY_ASKED_ACCESS: &str = "askedAccess";
 
 /// The eframe app: a thin shell around [`Core`].
 struct Host {
@@ -170,10 +169,8 @@ fn main() -> eframe::Result {
             log::warn!("rewriting settings failed: {e}");
         }
     }
-    // Once: macOS asks for Accessibility (the Dock's real width).
-    if !prefs.get_bool(KEY_ASKED_ACCESS) && os.ask_access() {
-        let _ = prefs.set(KEY_ASKED_ACCESS, Some(serde_json::Value::Bool(true)));
-    }
+    // macOS asks for Accessibility (the Dock's real width).
+    access::check(os.access_granted(), || os.ask_access(), &mut prefs, env!("CARGO_PKG_VERSION"));
     let lang = Lang::startup(settings.language.map(|l| l.code()), &os.os_language());
     let quiet_start = settings.seen_welcome && (args.quiet || at_login(&*os));
     // Only the first window size depends on it: the first Home frame fits

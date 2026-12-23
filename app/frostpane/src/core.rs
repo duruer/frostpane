@@ -1727,6 +1727,7 @@ impl Core {
 
     /// Final saves and teardown (UI thread). Safe to call twice.
     pub fn cleanup(&mut self) {
+        crate::access::note(self.platform.access_granted(), &mut self.prefs, env!("CARGO_PKG_VERSION"));
         // Automatic updates: a verified copy that never found an idle moment
         // goes in place now and runs at the next start.
         if self.weathers.settings.auto_update

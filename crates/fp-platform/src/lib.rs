@@ -143,6 +143,10 @@ pub trait Platform {
     fn ask_access(&self) -> bool {
         false
     }
+    /// Whether that access is granted now; `None` when this platform needs none.
+    fn access_granted(&self) -> Option<bool> {
+        None
+    }
     /// Whether a display event that changed nothing the overlay panels
     /// depend on (not even a work area) still rebuilds them. True by
     /// default: on Windows and X11 the event also follows HDR, refresh-rate

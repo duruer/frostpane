@@ -1,5 +1,5 @@
 //! The Dock's frame from the Accessibility API, read only when the user has
-//! granted Frostpane Accessibility access, and the one-time prompt for it.
+//! granted Frostpane Accessibility access, and the prompt for it.
 
 use objc2::rc::Retained;
 use objc2_app_kit::NSRunningApplication;
@@ -42,11 +42,16 @@ fn pair(value: &CFType, kind: u32) -> Option<(f64, f64)> {
     (unsafe { AXValueGetValue(value, kind, (&raw mut p).cast()) } != 0).then_some((p.0, p.1))
 }
 
+/// Frostpane has Accessibility access.
+pub fn trusted() -> bool {
+    // SAFETY: a plain query without arguments.
+    unsafe { AXIsProcessTrusted() != 0 }
+}
+
 /// Without Accessibility access, shows the system prompt that leads to
 /// System Settings. True when the prompt was shown.
 pub fn ask() -> bool {
-    // SAFETY: a plain query without arguments.
-    if unsafe { AXIsProcessTrusted() } != 0 {
+    if trusted() {
         return false;
     }
     // `kAXTrustedCheckOptionPrompt` = true.
@@ -61,8 +66,7 @@ pub fn ask() -> bool {
 /// The Dock's icon strip as Quartz points `(x, y, w, h)`; `None` without
 /// Accessibility access or a running Dock.
 pub fn dock_frame() -> Option<[f64; 4]> {
-    // SAFETY: a plain query without arguments.
-    if unsafe { AXIsProcessTrusted() } == 0 {
+    if !trusted() {
         return None;
     }
     let pid = NSRunningApplication::runningApplicationsWithBundleIdentifier(ns_string!("com.apple.dock"))

@@ -291,6 +291,7 @@ mod tests {
         // rebuild for display events that changed nothing.
         assert_eq!(p.taskbar_corner(), 0.0);
         assert!(!p.ask_access());
+        assert_eq!(p.access_granted(), None);
         assert!(p.rebuild_unchanged_displays());
         p.single_instance(false).first().expect("first").listen(Box::new(nop));
         assert!(Instance::Second.first().is_none());
