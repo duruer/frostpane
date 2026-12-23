@@ -246,7 +246,7 @@ impl SelfUpdate {
         self.ready && now >= self.quiet_from
     }
 
-    /// An install failed at `now`.
+    /// An install failed at `now`, or the user closed the update card.
     pub fn hold_quiet(&mut self, now: f64) {
         self.quiet_from = now + QUIET_RETRY_S;
     }

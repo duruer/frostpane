@@ -1718,6 +1718,8 @@ impl Core {
                 // running download goes on, but waits for the next Install.
                 self.install_asked = false;
                 self.restart_at = None;
+                // Nor does the automatic install restart it right after.
+                self.self_update.hold_quiet(self.clock.now());
                 let at = self.clock.wall().iso_utc();
                 let _ = self.prefs.put(KEY_UPDATE_ASKED, &at);
             }
