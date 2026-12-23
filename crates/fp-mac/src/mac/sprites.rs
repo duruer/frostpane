@@ -202,8 +202,9 @@ impl SpriteBackend for MacSprites {
 
     fn covered(&self, id: WinId, cursor: (i32, i32)) -> bool {
         let Ok(n) = u32::try_from(id.0) else { return false };
-        let at = screens::space().px_quartz(cursor.0, cursor.1);
-        logic::covered(&winlist::above(n), winlist::own_pid(), at)
+        let (raws, sp) = screens::read(self.mtm);
+        let at = sp.px_quartz(cursor.0, cursor.1);
+        logic::covered(&winlist::above(n), winlist::own_pid(), at, &raws, sp)
     }
 
     fn fullscreen(&self) -> Vec<PixelRect> {

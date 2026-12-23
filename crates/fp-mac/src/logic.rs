@@ -393,12 +393,22 @@ pub fn fullscreen(list: &[RawWindow], own_pid: i64, screens: &[PixelRect], sp: S
 }
 
 /// `SpriteBackend::covered`: a visible foreign window from `above` (the
-/// windows in front of ours) contains the Quartz point `at`.
-pub fn covered(above: &[RawWindow], own_pid: i64, at: (f64, f64)) -> bool {
+/// windows in front of ours) contains the Quartz point `at`. Not the Dock's
+/// window where it is clear: it spans the whole screen (seen on macOS 26 and
+/// 27) and lets clicks through outside the Dock itself.
+pub fn covered(above: &[RawWindow], own_pid: i64, at: (f64, f64), screens: &[RawScreen], sp: Space) -> bool {
+    let (px, py) = sp.quartz_px(at.0, at.1);
+    let here = |r: PixelRect| px >= r.left && px < r.right && py >= r.top && py < r.bottom;
+    // The screen under the point, when the point is off its Dock strip.
+    let clear = screens.iter().find(|s| here(sp.rect_px(s.visible))).map(|s| sp.rect_px(s.frame));
+    let clear_dock = |w: &RawWindow| {
+        w.owner == "Dock" && w.layer == DOCK_LEVEL && clear.is_some_and(|s| w.rect_px(sp).is_some_and(|r| covers(r, s)))
+    };
     above.iter().any(|w| {
         w.pid != own_pid
             && w.alpha > 0.01
             && w.owner != "Window Server"
+            && !clear_dock(w)
             && w.bounds.is_some_and(|[x, y, bw, bh]| at.0 >= x && at.0 < x + bw && at.1 >= y && at.1 < y + bh)
     })
 }
@@ -778,15 +788,34 @@ mod tests {
             RawWindow { owner: "Window Server".into(), ..win(3, 0, 5, [0.0, 0.0, 100.0, 100.0]) },
             RawWindow { bounds: None, ..win(4, 0, 5, [0.0; 4]) },
         ];
-        assert!(!covered(&above, 7, (50.0, 50.0)));
+        let hit = |list: &[RawWindow], at| covered(list, 7, at, &[], sp);
+        assert!(!hit(&above, (50.0, 50.0)));
         let foreign = win(5, 0, 5, [0.0, 0.0, 100.0, 100.0]);
-        assert!(covered(std::slice::from_ref(&foreign), 7, (0.0, 99.5)));
-        assert!(!covered(std::slice::from_ref(&foreign), 7, (100.0, 50.0)));
-        assert!(!covered(&[foreign], 7, (50.0, -1.0)));
+        assert!(hit(std::slice::from_ref(&foreign), (0.0, 99.5)));
+        assert!(!hit(std::slice::from_ref(&foreign), (100.0, 50.0)));
+        assert!(!hit(&[foreign], (50.0, -1.0)));
 
         let seen = own_seen(&[win(1, 26, 7, [0.0; 4]), win(2, 0, 5, [0.0; 4])], 7);
         assert_eq!(seen[0], fp_platform::overlay::Seen { hwnd: 1, topmost: true, visible: true, own_thread: true });
         assert!(!seen[1].topmost && !seen[1].own_thread);
+    }
+
+    #[test]
+    fn the_docks_clear_window_covers_nothing() {
+        // Menu bar 25 points, Dock 70 points at the bottom.
+        let s = screen("a", CocoaRect::new(0.0, 0.0, 1440.0, 900.0), CocoaRect::new(0.0, 70.0, 1440.0, 805.0), 2.0);
+        let screens = [s];
+        let sp = space(&screens);
+        let dock = RawWindow { owner: "Dock".into(), ..win(1, DOCK_LEVEL, 5, [0.0, 0.0, 1440.0, 900.0]) };
+        let hit = |list: &[RawWindow], at| covered(list, 7, at, &screens, sp);
+        assert!(!hit(std::slice::from_ref(&dock), (700.0, 400.0)));
+        // The Dock itself still covers, and so does an app window below it.
+        assert!(hit(std::slice::from_ref(&dock), (700.0, 850.0)));
+        assert!(hit(&[dock.clone(), win(2, 0, 6, [600.0, 300.0, 300.0, 300.0])], (700.0, 400.0)));
+        // Other Dock windows: a small one, one on another level.
+        let small = RawWindow { bounds: Some([600.0, 300.0, 300.0, 300.0]), ..dock.clone() };
+        assert!(hit(&[small], (700.0, 400.0)));
+        assert!(hit(&[RawWindow { layer: DOCK_LEVEL + 10, ..dock }], (700.0, 400.0)));
     }
 
     #[test]
