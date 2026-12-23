@@ -105,7 +105,16 @@ const DRESS_WINDOW: (f32, f32) =
 const TREE_WINDOW: (f32, f32) =
     ((fp_trees::CARD_SIZE.0 + 2.0 * dress::ROOM) as f32, (fp_trees::CARD_SIZE.1 + 2.0 * dress::ROOM) as f32);
 const LIMIT_WINDOW: (f32, f32) = (cardmodel::LIMIT_SIZE.0 as f32, cardmodel::LIMIT_SIZE.1 as f32);
-const PICKER_WINDOW: (f32, f32) = (400.0, 560.0);
+/// One decoration tile and the gap between tiles.
+const PICKER_TILE: (f32, f32) = (84.0, 74.0);
+const PICKER_GAP: f32 = 4.0;
+/// Space between the picker card's edge and its content.
+const PICKER_PAD: f32 = 16.0;
+/// Exactly one tile row wide, and high enough for the longest translation.
+const PICKER_WINDOW: (f32, f32) = (
+    PICKER_COLUMNS as f32 * (PICKER_TILE.0 + PICKER_GAP) - PICKER_GAP + 2.0 * (PICKER_PAD + dress::ROOM as f32),
+    600.0,
+);
 /// Wide enough for three buttons in the failed state (French, German).
 const UPDATE_WINDOW: (f32, f32) = (520.0, 300.0);
 /// The one-item menu: a 200 x 52 card plus the glass gutter.
@@ -496,14 +505,10 @@ impl Cards {
             .at_point(cx.cursor)
             .or_else(|| cx.layout.primary())
             .map_or((fallback, fallback), |s| (s.points, s.work_points));
-        let tl = cardmodel::picker_top_left(
-            cx.cursor,
-            screen,
-            work,
-            (f64::from(PICKER_WINDOW.0), f64::from(PICKER_WINDOW.1)),
-        );
-        let at = self.placed(cx, cx.cursor, tl, PICKER_WINDOW, now);
-        let (w, h) = (f64::from(PICKER_WINDOW.0), f64::from(PICKER_WINDOW.1));
+        // On a low screen the card is cut to the work area and scrolls.
+        let (w, h) = (f64::from(PICKER_WINDOW.0), cardmodel::picker_height(f64::from(PICKER_WINDOW.1), work));
+        let tl = cardmodel::picker_top_left(cx.cursor, screen, work, (w, h));
+        let at = self.placed(cx, cx.cursor, tl, (PICKER_WINDOW.0, h as f32), now);
         let rect = Frame::new(tl.x, tl.y - h, w, h);
         self.picker = Some(PickerCard { at, rect, count, max, confirm_all: false });
     }
@@ -1305,7 +1310,7 @@ impl Cards {
             transparent_panel(ui, |ui| {
                 ui.set_opacity(op);
                 let card = glass(ui, &tk);
-                let mut inner = ui.new_child(UiBuilder::new().max_rect(card.shrink(16.0)));
+                let mut inner = ui.new_child(UiBuilder::new().max_rect(card.shrink(PICKER_PAD)));
                 let ui = &mut inner;
                 ui.horizontal(|ui| {
                     widgets::label(ui, fp_text::t(lang, Key::DecorTitle), 15.0, Color32::WHITE);
@@ -1315,53 +1320,60 @@ impl Cards {
                         }
                     });
                 });
-                ui.add_space(2.0);
-                widgets::wrapped(ui, fp_text::t(lang, Key::DecorLine), 11.5, Color32::from_white_alpha(150));
-                ui.add_space(6.0);
-                let count_line = if full {
-                    fp_text::t(lang, Key::DecorFull).to_string()
-                } else {
-                    fp_text::decor_count(lang, c.count, c.max)
-                };
-                widgets::label(ui, &count_line, 11.0, Color32::from_white_alpha(130));
-                ui.add_space(8.0);
-                for row in Kind::ALL.chunks(PICKER_COLUMNS) {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        for &k in row {
-                            let icon =
-                                tex.pixmap(ui.ctx(), &format!("decor:{k:?}"), |_| Some(fp_decor::icon_square(k, 96)));
-                            let name = fp_text::decor_name(lang, k.raw()).unwrap_or("");
-                            if chip(ui, vec2(84.0, 82.0), icon.as_ref(), 48.0, name, false, !full).clicked() {
-                                out.push(CardAction::AddDecoration(k));
+                egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                    ui.add_space(2.0);
+                    widgets::wrapped(ui, fp_text::t(lang, Key::DecorLine), 11.5, Color32::from_white_alpha(150));
+                    ui.add_space(6.0);
+                    let count_line = if full {
+                        fp_text::t(lang, Key::DecorFull).to_string()
+                    } else {
+                        fp_text::decor_count(lang, c.count, c.max)
+                    };
+                    widgets::label(ui, &count_line, 11.0, Color32::from_white_alpha(130));
+                    ui.add_space(8.0);
+                    for row in Kind::ALL.chunks(PICKER_COLUMNS) {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = PICKER_GAP;
+                            for &k in row {
+                                let icon = tex
+                                    .pixmap(ui.ctx(), &format!("decor:{k:?}"), |_| Some(fp_decor::icon_square(k, 96)));
+                                let name = fp_text::decor_name(lang, k.raw()).unwrap_or("");
+                                if chip(ui, PICKER_TILE.into(), icon.as_ref(), 48.0, name, false, !full).clicked() {
+                                    out.push(CardAction::AddDecoration(k));
+                                }
                             }
-                        }
-                    });
-                    ui.add_space(4.0);
-                }
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    if red_gold(ui, fp_text::t(lang, Key::DecorTree)).clicked() {
-                        tree_tile_clicked(&mut out, &mut close);
+                        });
+                        ui.add_space(PICKER_GAP);
                     }
-                    widgets::wrapped(ui, fp_text::t(lang, Key::DecorTreeLine), 11.0, Color32::from_white_alpha(150));
-                });
-                ui.add_space(8.0);
-                if c.confirm_all {
+                    ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        if widgets::primary_button(ui, &tk, fp_text::t(lang, Key::SetConfirm), true).clicked() {
-                            out.push(CardAction::RemoveAllDecorations);
-                            c.confirm_all = false;
+                        if red_gold(ui, fp_text::t(lang, Key::DecorTree)).clicked() {
+                            tree_tile_clicked(&mut out, &mut close);
                         }
-                        if widgets::quiet_button(ui, &tk, fp_text::t(lang, Key::SetCancel), 36.0, true).clicked() {
-                            c.confirm_all = false;
-                        }
+                        widgets::wrapped(
+                            ui,
+                            fp_text::t(lang, Key::DecorTreeLine),
+                            11.0,
+                            Color32::from_white_alpha(150),
+                        );
                     });
-                } else if widgets::quiet_button(ui, &tk, fp_text::t(lang, Key::DecorTakeAllDown), 30.0, c.count > 0)
-                    .clicked()
-                {
-                    c.confirm_all = true;
-                }
+                    ui.add_space(8.0);
+                    if c.confirm_all {
+                        ui.horizontal(|ui| {
+                            if widgets::primary_button(ui, &tk, fp_text::t(lang, Key::SetConfirm), true).clicked() {
+                                out.push(CardAction::RemoveAllDecorations);
+                                c.confirm_all = false;
+                            }
+                            if widgets::quiet_button(ui, &tk, fp_text::t(lang, Key::SetCancel), 36.0, true).clicked() {
+                                c.confirm_all = false;
+                            }
+                        });
+                    } else if widgets::quiet_button(ui, &tk, fp_text::t(lang, Key::DecorTakeAllDown), 30.0, c.count > 0)
+                        .clicked()
+                    {
+                        c.confirm_all = true;
+                    }
+                });
                 focus_close_card(ui, &mut c.at, &mut close);
             });
         });
@@ -1391,6 +1403,11 @@ fn transparent_panel(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, add);
 }
 
+/// Fill of the glass card.
+pub(crate) fn glass_color() -> Color32 {
+    Color32::from_rgba_unmultiplied(0x29, 0x29, 0x2E, theme::alpha_byte(0.97))
+}
+
 /// Glass card (ui 3.9 CardParts.Card): fills the window minus the shadow
 /// gutter and returns the card rect.
 fn glass(ui: &mut Ui, _tk: &Tokens) -> Rect {
@@ -1401,7 +1418,7 @@ fn glass(ui: &mut Ui, _tk: &Tokens) -> Rect {
         let g = i as f32 * 3.0;
         p.rect_filled(card.translate(vec2(0.0, 5.0)).expand(g), 14.0 + g, Color32::from_black_alpha(10));
     }
-    p.rect_filled(card, 14.0, Color32::from_rgba_unmultiplied(0x29, 0x29, 0x2E, theme::alpha_byte(0.97)));
+    p.rect_filled(card, 14.0, glass_color());
     p.rect_stroke(
         card,
         14.0,
@@ -1635,7 +1652,7 @@ mod tests {
         c.toggle_picker(&cxx, 3, 100, 0.0);
         assert!(c.any_open() && c.picker_open() && c.limit_open());
         let r = c.picker_rect().unwrap();
-        assert_eq!((r.w, r.h), (400.0, 560.0));
+        assert_eq!((r.w, r.h), (f64::from(PICKER_WINDOW.0), f64::from(PICKER_WINDOW.1)));
         assert_eq!(c.tree_open(), Some(4));
         c.set_decor_counts(5, 100);
         assert_eq!(c.picker_counts(), Some((5, 100)));

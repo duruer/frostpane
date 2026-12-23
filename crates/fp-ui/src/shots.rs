@@ -1,12 +1,16 @@
-//! Headless screenshot harness and the widget id clash gate.
+//! Headless screenshot harness, the widget id clash gate and the card layout
+//! gate.
 //!
-//! Every screen and meaningful state of the UI is a [`Scene`]. Two tests
+//! Every screen and meaningful state of the UI is a [`Scene`]. Three tests
 //! drive them through `egui_kittest` (no window, no real input):
 //!
 //! * `id_clash_gate` (always on, no GPU): runs every scene in English and
 //!   fails when egui reports a widget id clash (debug builds paint
 //!   "First/Second/Double use of ... ID" with a red box; we read those
 //!   texts back from the frame's shapes).
+//! * `cards_hold_their_content` (always on, no GPU): runs every card in every
+//!   language and at several monitor scales and fails when a text or a button
+//!   leaves the card or is cut off.
 //! * `ui_shots` (only with `FROSTPANE_SHOTS=1`): renders every scene with
 //!   wgpu in en, de, ja, ru, tr and kk to
 //!   `target/ui-shots/<lang>/<area>-<name>.png`, writes
@@ -18,8 +22,9 @@
 //! ```
 //!
 //! `FROSTPANE_SHOTS_DIR` overrides the output folder, `FROSTPANE_SHOTS_LANGS`
-//! (comma separated codes) the languages and `FROSTPANE_SHOTS_FILTER` keeps
-//! only scenes whose `<area>-<name>` contains the given text.
+//! (comma separated codes) the languages, `FROSTPANE_SHOTS_SCALE` the monitor
+//! scale (default 1) and `FROSTPANE_SHOTS_FILTER` keeps only scenes whose
+//! `<area>-<name>` contains the given text.
 
 use crate::cardmodel::CityState;
 use crate::model::{DisplayInfo, Pane, Tab};
@@ -47,6 +52,8 @@ const FRAMES: usize = 24;
 const GATE_FRAMES: usize = 8;
 /// Extra frames after a hover (tooltips wait 0.5 s).
 const HOVER_FRAMES: usize = 16;
+/// The decoration picker on a screen too low for it.
+const LOW_PICKER: &str = "decor-picker-low";
 /// Wall clock of every scene (2023-11-14 22:13 UTC).
 const WALL_UNIX: i64 = 1_700_000_000;
 /// Languages of the screenshot run: Latin, long words, CJK, Cyrillic,
@@ -211,19 +218,24 @@ fn onboarding_world(lang: Lang, step: usize) -> World {
     }
 }
 
-fn layout() -> Layout {
+fn layout(height: i32) -> Layout {
     Layout::new(vec![MonitorInfo {
         id: "shots".into(),
         name: "Shots".into(),
-        pixels: PixelRect { left: 0, top: 0, right: 1920, bottom: 1080 },
-        work: PixelRect { left: 0, top: 0, right: 1920, bottom: 1040 },
+        pixels: PixelRect { left: 0, top: 0, right: 1920, bottom: height },
+        work: PixelRect { left: 0, top: 0, right: 1920, bottom: height - 40 },
         scale: 1.0,
         primary: true,
     }])
 }
 
 fn card_world(lang: Lang, open: impl FnOnce(&mut Cards, &CardCtx<'_>)) -> World {
-    let l = layout();
+    card_world_on(1080, lang, open)
+}
+
+/// [`card_world`] on a monitor `height` points high.
+fn card_world_on(height: i32, lang: Lang, open: impl FnOnce(&mut Cards, &CardCtx<'_>)) -> World {
+    let l = layout(height);
     let cx = CardCtx {
         lang,
         layout: &l,
@@ -564,6 +576,14 @@ fn scenes() -> Vec<Scene> {
         }
         v.push(s);
     }
+    // A full HD monitor at 200 %: the picker is cut to the screen and scrolls.
+    v.push(Scene::new("card", LOW_PICKER, CARD, |l| card_world_on(540, l, |c, cx| c.toggle_picker(cx, 7, 100, 0.0))));
+    v.push(
+        Scene::new("card", format!("{LOW_PICKER}-end"), CARD, |l| {
+            card_world_on(540, l, |c, cx| c.toggle_picker(cx, 7, 100, 0.0))
+        })
+        .wheel(|l| fp_text::decor_name(l, fp_decor::Kind::ALL[5].raw()).unwrap_or("").to_string(), -3000.0),
+    );
     v.push(Scene::new("card", "update", CARD, |l| {
         card_world(l, |c, cx| c.open_update("9.9.9", "https://example.org/release", cx, 0.0))
     }));
@@ -655,10 +675,47 @@ fn is_clash_text(t: &str) -> bool {
     ["Double use of ", "First use of ", "Second use of "].iter().any(|p| t.contains(p)) && t.contains(" ID ")
 }
 
-fn harness(scene: &Scene, lang: Lang, gpu: bool) -> Harness<'static, World> {
+/// Texts and buttons that leave the glass card or are cut off by a scroll
+/// area. Cards without glass (quote, limit snowman, tray pointer) have none.
+fn spills(out: &egui::FullOutput, ctx: &egui::Context) -> Vec<String> {
+    const SLACK: f32 = 1.0;
+    fn card_of(s: &Shape) -> Option<Rect> {
+        match s {
+            Shape::Rect(r) if r.fill == crate::cards::glass_color() => Some(r.rect),
+            Shape::Vec(v) => v.iter().find_map(card_of),
+            _ => None,
+        }
+    }
+    let Some(card) = out.shapes.iter().find_map(|c| card_of(&c.shape)) else { return Vec::new() };
+    let mut bad = Vec::new();
+    for c in &out.shapes {
+        let one = egui::FullOutput { shapes: vec![c.clone()], ..Default::default() };
+        let seen = card.intersect(c.clip_rect).expand(SLACK);
+        for (t, r) in texts(&one) {
+            if !seen.contains_rect(r) {
+                bad.push(format!("text {t:?} at {r:?} leaves {seen:?}"));
+            }
+        }
+    }
+    ctx.viewport(|v| {
+        for w in v.prev_pass.widgets.layers().flat_map(|(_, w)| w) {
+            // The window itself lies around the card.
+            if !w.sense.interactive() || w.rect.contains_rect(card) {
+                continue;
+            }
+            if !card.expand(SLACK).contains_rect(w.rect) || !w.interact_rect.expand(SLACK).contains_rect(w.rect) {
+                bad.push(format!("widget at {:?} (visible {:?}) leaves {card:?}", w.rect, w.interact_rect));
+            }
+        }
+    });
+    bad
+}
+
+fn harness(scene: &Scene, lang: Lang, scale: f32, gpu: bool) -> Harness<'static, World> {
     let code = lang.code();
     let b = Harness::<World>::builder()
         .with_size(scene.size)
+        .with_pixels_per_point(scale)
         .with_step_dt(DT)
         .with_max_steps(200)
         .with_accessibility_check(false)
@@ -681,8 +738,8 @@ fn harness(scene: &Scene, lang: Lang, gpu: bool) -> Harness<'static, World> {
 }
 
 /// Run a scene; returns the harness and the clash texts it produced.
-fn run(scene: &Scene, lang: Lang, gpu: bool) -> (Harness<'static, World>, BTreeSet<String>) {
-    let mut h = harness(scene, lang, gpu);
+fn run(scene: &Scene, lang: Lang, scale: f32, gpu: bool) -> (Harness<'static, World>, BTreeSet<String>) {
+    let mut h = harness(scene, lang, scale, gpu);
     let mut found = BTreeSet::new();
     // The gate only needs the layout to settle; pictures need animations done.
     let frames = if gpu { scene.frames } else { scene.frames.min(GATE_FRAMES) };
@@ -745,12 +802,48 @@ fn panic_text(e: &(dyn std::any::Any + Send)) -> String {
 fn id_clash_gate() {
     let mut bad = Vec::new();
     for scene in scenes() {
-        let (_, found) = run(&scene, Lang::En, false);
+        let (_, found) = run(&scene, Lang::En, 1.0, false);
         for c in found {
             bad.push(format!("{}: {c}", scene.file()));
         }
     }
     assert!(bad.is_empty(), "egui id clashes:\n{}", bad.join("\n"));
+}
+
+/// Always on: every card holds its texts and buttons in every language.
+#[test]
+fn cards_hold_their_content() {
+    let mut bad = Vec::new();
+    for scene in scenes().into_iter().filter(|s| s.area == "card" && !s.name.starts_with(LOW_PICKER)) {
+        for lang in Lang::ALL {
+            // The fullest card at more scales: glyph sizes round differently.
+            let scales: &[f32] = if scene.name.starts_with("decor-picker") { &[1.0, 1.25, 1.75] } else { &[1.0] };
+            for &scale in scales {
+                let (h, _) = run(&scene, lang, scale, false);
+                for s in spills(h.output(), &h.ctx) {
+                    bad.push(format!("{}/{} at {scale}: {s}", lang.code(), scene.file()));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "outside the card:\n{}", bad.join("\n"));
+}
+
+/// The picker on a low screen: cut to the work area, its last button is
+/// reached by scrolling.
+#[test]
+fn low_picker_scrolls_to_its_last_button() {
+    for lang in Lang::ALL {
+        let last = |name: &str| {
+            let scene = scenes().into_iter().find(|s| s.name == name).expect("scene");
+            let (h, _) = run(&scene, lang, 1.0, false);
+            let card = CARD_RECT.with(std::cell::Cell::get).expect("card");
+            assert!(card.height() <= 500.0 + 24.0, "{card:?}");
+            spills(h.output(), &h.ctx).iter().any(|s| s.contains(fp_text::t(lang, Key::DecorTakeAllDown)))
+        };
+        assert!(last(LOW_PICKER), "{}: below the cut", lang.code());
+        assert!(!last(&format!("{LOW_PICKER}-end")), "{}: scrolled into view", lang.code());
+    }
 }
 
 /// The clash detector sees an unsalted two-way pill pair, and the salted
@@ -791,6 +884,7 @@ fn ui_shots() {
         Err(_) => SHOT_LANGS.to_vec(),
     };
     let filter = std::env::var("FROSTPANE_SHOTS_FILTER").unwrap_or_default();
+    let scale = std::env::var("FROSTPANE_SHOTS_SCALE").ok().and_then(|s| s.parse().ok()).unwrap_or(1.0);
     let mut clash_lines = Vec::new();
     let mut problems = Vec::new();
     let mut written = 0usize;
@@ -800,7 +894,7 @@ fn ui_shots() {
         for scene in scenes().into_iter().filter(|s| s.file().contains(&filter)) {
             let path = dir.join(format!("{}.png", scene.file()));
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let (mut h, found) = run(&scene, lang, true);
+                let (mut h, found) = run(&scene, lang, scale, true);
                 let mut img = h.render().map_err(|e| format!("render: {e}"))?;
                 if let Some(r) = CARD_RECT.with(std::cell::Cell::get) {
                     let ppp = h.ctx.pixels_per_point();

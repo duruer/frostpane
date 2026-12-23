@@ -194,6 +194,12 @@ pub fn picker_top_left(cursor: Vec2, screen: Frame, work: Frame, size: (f64, f64
     Vec2::new(x.round(), top.round())
 }
 
+/// Window height of the picker: `full`, or less on a work area too low for
+/// it. The shadow gutter may leave the work area by 12 pt on both sides.
+pub fn picker_height(full: f64, work: Frame) -> f64 {
+    full.min(work.h + 24.0)
+}
+
 /// One-line label of a city: name, region, country.
 pub fn city_label(c: &City) -> String {
     [c.name.as_str(), c.admin.as_str(), c.country.as_str()]
@@ -472,6 +478,8 @@ mod tests {
         // Taskbar on the bottom: sits above it.
         let wb = Frame::new(0.0, 40.0, 1000.0, 600.0);
         assert_eq!(picker_top_left(Vec2::new(500.0, 300.0), screen, wb, (400.0, 500.0)), Vec2::new(442.0, 528.0));
+        // A window higher than the work area is cut to it.
+        assert_eq!((picker_height(600.0, wb), picker_height(700.0, wb)), (600.0, 624.0));
         // Cursor clamps left and right.
         assert_eq!(picker_top_left(Vec2::new(0.0, 0.0), screen, wb, (400.0, 500.0)).x, -10.0);
         assert_eq!(picker_top_left(Vec2::new(990.0, 0.0), screen, wb, (400.0, 500.0)).x, 610.0);
