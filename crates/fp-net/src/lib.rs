@@ -298,6 +298,10 @@ mod tests {
         assert_eq!(r2.id, 2);
         assert!(r2.body.is_err());
         drop(w);
+        // The drop does not wait; the thread drops its closure when it ends.
+        while Arc::strong_count(&n) > 1 {
+            std::thread::yield_now();
+        }
         assert_eq!(n.load(Ordering::SeqCst), 2);
     }
 
