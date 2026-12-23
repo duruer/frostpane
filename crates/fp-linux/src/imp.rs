@@ -147,21 +147,18 @@ impl Services {
         *self.screens.borrow_mut() = screens;
     }
 
-    /// Delivers queued system events to the `watch` callback. Call on the UI
-    /// thread every tick; returns how many events were delivered.
-    pub fn pump(&self) -> usize {
-        let Some(m) = self.monitor.get() else { return 0 };
-        let mut n = 0;
+    /// Delivers queued system events to the `watch` callback, on the UI
+    /// thread. Runs with every [`Platform::cursor`] call.
+    fn pump(&self) {
+        let Some(m) = self.monitor.get() else { return };
         while let Some(ev) = m.try_event() {
             let mut state = self.sleep.get();
             let asleep = state.apply(ev);
             self.sleep.set(state);
             if let Some(cb) = self.callback.borrow_mut().as_mut() {
                 cb(ev, asleep);
-                n += 1;
             }
         }
-        n
     }
 
     fn monitor(&self) -> &Monitor {
@@ -265,7 +262,11 @@ impl Platform for Services {
     fn reduced_motion(&self) -> bool {
         self.snapshot().reduced_motion
     }
+    /// No pointer here, but the UI-thread point where queued system events are
+    /// delivered (the app reads the cursor every tick, also while asleep). A
+    /// display backend that wraps this must call it from its own `cursor`.
     fn cursor(&self) -> Option<(i32, i32)> {
+        self.pump();
         None
     }
     fn left_button_down(&self) -> bool {
@@ -449,7 +450,7 @@ impl SystemEvents for Services {
 }
 
 impl Driver for Services {
-    /// No OS timer: the app's event loop calls the tick (and [`Services::pump`]).
+    /// No OS timer: the app's event loop calls the tick.
     fn start(&self, _: u32, _: Box<dyn FnMut()>) -> Option<Guard> {
         None
     }

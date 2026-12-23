@@ -556,7 +556,10 @@ pub fn react(sig: &Signal) -> (Vec<SystemEvent>, Vec<Change>) {
     match sig {
         Signal::PrepareForSleep(true) => ev.push(SystemEvent::Suspend),
         Signal::PrepareForSleep(false) => ev.push(SystemEvent::Resume),
-        Signal::Lock => ev.push(SystemEvent::Locked),
+        // Only a request to the screen locker. Lockers such as swaylock never
+        // report the unlock, so taking it for the locked state would pause
+        // the overlay for good; `LockedHint` and `ActiveChanged` tell the state.
+        Signal::Lock => {}
         Signal::Unlock => ev.push(SystemEvent::Unlocked),
         Signal::ScreenSaver(true) => ev.push(SystemEvent::DisplayOff),
         Signal::ScreenSaver(false) => ev.push(SystemEvent::DisplayOn),
@@ -867,7 +870,7 @@ mod tests {
         use SystemEvent::*;
         assert_eq!(react(&Signal::PrepareForSleep(true)).0, [Suspend]);
         assert_eq!(react(&Signal::PrepareForSleep(false)).0, [Resume]);
-        assert_eq!(react(&Signal::Lock).0, [Locked]);
+        assert_eq!(react(&Signal::Lock).0, []);
         assert_eq!(react(&Signal::Unlock).0, [Unlocked]);
         assert_eq!(react(&Signal::ScreenSaver(true)).0, [DisplayOff]);
         assert_eq!(react(&Signal::ScreenSaver(false)).0, [DisplayOn]);

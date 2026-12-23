@@ -3,7 +3,8 @@
 # design 5.3): floating foot windows moved with swaymsg (sway IPC source),
 # frostpane --seconds N, grim screenshots, then checks that frames were
 # presented, that the falling snow moves over the whole height of the screen
-# and that snow shows up on the top edges of both foot windows.
+# and that snow shows up on the top edges of both foot windows. A screen
+# saver signal on the session bus must reach the running app.
 #
 # Usage: smoke-wayland.sh [path/to/frostpane] [seconds]
 # Needs: sway, swaymsg, foot, grim, python3, dbus-run-session, a Vulkan
@@ -20,7 +21,7 @@ bin="${1:-$target/debug/frostpane}"
 secs="${2:-25}"
 probe="${PROBE:-$target/debug/examples/wl_probe}"
 
-for t in sway swaymsg foot grim python3 dbus-run-session; do
+for t in sway swaymsg foot grim python3 dbus-run-session dbus-send; do
     command -v "$t" >/dev/null || { echo "missing: $t" >&2; exit 2; }
 done
 [ -x "$bin" ] || { echo "missing frostpane binary: $bin" >&2; exit 2; }
@@ -214,6 +215,11 @@ sleep_until $((secs > 6 ? secs - 4 : secs / 2))
 swaymsg -q '[title="^fp2$"] move position 720 330'
 sleep 1.5
 grim -t ppm "$tmp/during.ppm"
+for on in true false; do
+    dbus-send --session --type=signal /org/freedesktop/ScreenSaver \
+        org.freedesktop.ScreenSaver.ActiveChanged "boolean:$on"
+    sleep 0.5
+done
 for _ in $(seq $((secs + 20))); do
     kill -0 "$app" 2>/dev/null || break
     sleep 1
@@ -231,6 +237,10 @@ panels="$(sed -n 's/.*, \([0-9][0-9]*\) overlay panel(s).*/\1/p' "$tmp/out.txt" 
 echo "panels=${panels:-?} frames=${frames:-?}"
 [ "${panels:-0}" -ge 1 ] || { echo "FAIL: no overlay panel"; tail -n 40 "$tmp/err.txt"; exit 1; }
 [ "${frames:-0}" -gt 0 ] || { echo "FAIL: no frames presented"; tail -n 40 "$tmp/err.txt"; exit 1; }
+
+for e in DisplayOff DisplayOn; do
+    grep -q "system event: $e" "$tmp/err.txt" || { echo "FAIL: the app never saw $e"; exit 1; }
+done
 
 cat "$tmp/falling.txt"
 [ "$fall_ok" = 1 ] || { echo "FAIL: falling snow does not move over the whole screen"; exit 1; }

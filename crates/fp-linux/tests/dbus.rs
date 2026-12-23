@@ -4,7 +4,7 @@
 #![cfg(target_os = "linux")]
 
 use fp_linux::Services;
-use fp_platform::{Shell, SystemEvent, SystemEvents};
+use fp_platform::{Platform, Shell, SystemEvent, SystemEvents};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -51,7 +51,8 @@ fn session_bus_signals_reach_the_callback() {
 
     let end = Instant::now() + Duration::from_secs(5);
     while got.borrow().len() < 2 && Instant::now() < end {
-        s.pump();
+        // What the app calls every tick; nothing else delivers the events.
+        s.cursor();
         std::thread::sleep(Duration::from_millis(20));
     }
     let got = got.borrow();

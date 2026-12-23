@@ -124,6 +124,8 @@ impl Platform for X11Platform {
     /// app reads the cursor every tick).
     fn cursor(&self) -> Option<(i32, i32)> {
         deliver();
+        // The session events of `fp-linux` (lock, suspend, theme, power).
+        self.inner.cursor();
         self.x.drain();
         self.x.pointer().map(|(x, y, _, _)| (x, y))
     }

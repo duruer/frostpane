@@ -10,7 +10,8 @@
 #   3. with SMOKE_BEHIND=1: an overlay panel is stacked below the xterm frame;
 #   4. with SMOKE_XFT_DPI=192 (a scaled session): snow falls over the whole
 #      screen, not only in the top-left quarter (the swap chain is sized to
-#      the panel's pixels, X cannot stretch it).
+#      the panel's pixels, X cannot stretch it);
+#   5. a screen saver signal on the session bus reaches the running app.
 #
 # Usage: crates/fp-x11/smoke/smoke.sh [path/to/frostpane] [seconds]
 # Env:   SMOKE_BEHIND=1, SMOKE_OUT=dir, SMOKE_DISPLAY=:97, SHOT_AT=14,
@@ -27,7 +28,7 @@ DPY=${SMOKE_DISPLAY:-:97}
 OUT=${SMOKE_OUT:-$(mktemp -d)}
 mkdir -p "$OUT"
 
-for t in Xvfb openbox picom xterm xdotool xwininfo xprop import convert dbus-run-session; do
+for t in Xvfb openbox picom xterm xdotool xwininfo xprop import convert dbus-run-session dbus-send; do
     command -v "$t" >/dev/null || { echo "smoke: missing $t"; exit 2; }
 done
 [ -x "$BIN" ] || { echo "smoke: no binary at $BIN"; exit 2; }
@@ -102,13 +103,22 @@ BEFORE=$(bright "$OUT/before.png")
 if [ -n "${SMOKE_XFT_DPI:-}" ]; then
     xprop -root -f RESOURCE_MANAGER 8s -set RESOURCE_MANAGER "$(printf 'Xft.dpi:\t%s\n' "$SMOKE_XFT_DPI")"
 fi
-dbus-run-session -- "$BIN" --quiet --seconds "$SECS" >"$OUT/app.out" 2>"$OUT/app.err" &
+# shellcheck disable=SC2016 # expanded by the inner shell
+dbus-run-session -- sh -c 'echo "$DBUS_SESSION_BUS_ADDRESS" > "$0"; exec "$@"' "$OUT/bus" \
+    "$BIN" --quiet --seconds "$SECS" >"$OUT/app.out" 2>"$OUT/app.err" &
 APP=$!
 PIDS+=("$APP")
 sleep "$SHOT_AT"
 import -window root "$OUT/shot.png"
 # Root children while the app runs (xwininfo lists them top to bottom).
 xwininfo -root -tree > "$OUT/tree.txt"
+screensaver() { # true|false, on the app's private session bus
+    DBUS_SESSION_BUS_ADDRESS=$(cat "$OUT/bus") dbus-send --session --type=signal \
+        /org/freedesktop/ScreenSaver org.freedesktop.ScreenSaver.ActiveChanged "boolean:$1"
+}
+screensaver true
+sleep 1
+screensaver false
 wait "$APP"
 CODE=$?
 
@@ -122,6 +132,9 @@ PANELS=$(echo "$LINE" | sed -n 's/.* \([0-9]*\) overlay panel.*/\1/p')
 FRAMES=$(echo "$LINE" | sed -n 's/.* \([0-9]*\) frames presented.*/\1/p')
 ok=0
 [ "$CODE" -eq 0 ] || { echo "smoke: FAIL exit code $CODE"; ok=1; }
+for e in DisplayOff DisplayOn; do
+    grep -q "system event: $e" "$OUT/app.err" || { echo "smoke: FAIL the app never saw $e"; ok=1; }
+done
 if [ "${SMOKE_NO_COMPOSITOR:-0}" = 1 ]; then
     [ "${PANELS:-1}" -eq 0 ] || { echo "smoke: FAIL panel without a compositor"; ok=1; }
 else

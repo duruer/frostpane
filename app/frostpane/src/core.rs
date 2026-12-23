@@ -776,6 +776,7 @@ impl Core {
     fn drain_system(&mut self, now: f64) {
         let events: Vec<_> = self.system.borrow_mut().drain(..).collect();
         for (e, _) in events {
+            log::info!("system event: {e:?}");
             let a = system_actions(&mut self.sleep, e);
             if a.pause {
                 // Every panel pauses; waking forces a poll (desktop-native 3.7).

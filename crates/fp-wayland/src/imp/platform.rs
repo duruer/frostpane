@@ -94,8 +94,11 @@ impl<T: Platform> Platform for WlServices<T> {
     fn reduced_motion(&self) -> bool {
         self.inner.reduced_motion()
     }
-    /// Only over our own surfaces: Wayland has no global pointer.
+    /// Only over our own surfaces: Wayland has no global pointer. Also the
+    /// UI-thread point where the session events of `fp-linux` (lock, suspend,
+    /// theme, power) are delivered: the app reads the cursor every tick.
     fn cursor(&self) -> Option<(i32, i32)> {
+        self.inner.cursor();
         if let Some(wl) = &self.wl {
             wl.borrow_mut().dispatch();
         }
