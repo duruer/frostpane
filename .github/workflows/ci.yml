@@ -171,9 +171,10 @@ jobs:
           SMOKE_SHOT_DIR: ${{ runner.temp }}/shots
         run: scripts/smoke-wayland.sh -s 25
 
+      # With snow on: the overlay must start. Frames are printed, not required.
       - name: Smoke (macOS)
         if: runner.os == 'macOS'
-        run: scripts/smoke-macos.sh -s 6
+        run: scripts/smoke-macos.sh -s 12
 
       - name: Upload smoke screenshots
         if: always() && runner.os == 'Linux'

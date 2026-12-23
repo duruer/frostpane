@@ -7,6 +7,8 @@
 # Environment:
 #   SMOKE_REQUIRE_FRAMES=1  fail unless frames > 0 (a real backend must draw)
 #   SMOKE_MIN_PANELS=N      fail unless panels >= N (default 0)
+#   SMOKE_SETTINGS=json     settings.json of the run (default: none, a first
+#                           start without weather, so without an overlay)
 #   A session served by the Null overlay logs "no overlay backend" and presents
 #   nothing; that is accepted unless SMOKE_REQUIRE_FRAMES=1.
 #   SMOKE_POST=cmd          optional command run ~half way through the run
@@ -41,6 +43,9 @@ log="${log:-$work/run.log}"
 export FROSTPANE_DATA_DIR="$work/data"
 export FROSTPANE_LOG="${FROSTPANE_LOG:-info}"
 mkdir -p "$FROSTPANE_DATA_DIR"
+if [ -n "${SMOKE_SETTINGS:-}" ]; then
+  printf '%s\n' "$SMOKE_SETTINGS" > "$FROSTPANE_DATA_DIR/settings.json"
+fi
 
 echo "smoke: $bin --seconds $secs"
 rc=0
@@ -97,6 +102,9 @@ fi
 if [ "${SMOKE_REQUIRE_FRAMES:-0}" = "1" ] && [ "$frames" -le 0 ]; then
   echo "smoke: FAIL no frames presented" >&2
   exit 1
+fi
+if [ "$panels" -gt 0 ] && [ "$frames" -le 0 ]; then
+  echo "smoke: NOTE the overlay started but presented no frame (not required here)"
 fi
 if [ "$panels" -lt "${SMOKE_MIN_PANELS:-0}" ]; then
   echo "smoke: FAIL panels $panels < ${SMOKE_MIN_PANELS:-0}" >&2
