@@ -49,8 +49,9 @@ jobs:
       - run: npm ci --ignore-scripts
 
       # Bumps Cargo.toml and Cargo.lock, writes CHANGELOG.md, commits them as
-      # "chore(release): vX.Y.Z [skip ci]", tags vX.Y.Z and creates the GitHub
-      # release with notes. The version output is only set when a release happens.
+      # "chore(release): vX.Y.Z [skip ci]", tags vX.Y.Z and creates a draft
+      # GitHub release with notes; the publish job makes it public once its files
+      # are uploaded. The version output is only set when a release happens.
       - name: semantic-release
         id: release
         env:
@@ -214,7 +215,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    name: Upload release assets
+    name: Upload assets and publish
     needs: [version, build]
     if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
@@ -272,6 +273,15 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: gh release upload "v${{ needs.version.outputs.version }}" dist/* --clobber
+
+      # Only now: the README and the in-app updater look at the latest public
+      # release, and one without files is a dead end for both.
+      - name: Publish the release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release edit "v${{ needs.version.outputs.version }}" --draft=false --latest
 
       # Dry run: everything stays a workflow artifact, nothing is published.
       - name: Keep checksums (dry run)
