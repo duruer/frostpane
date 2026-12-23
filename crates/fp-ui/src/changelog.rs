@@ -481,11 +481,11 @@ mod tests {
     }
 
     /// The release job bumps the version by itself and runs no tests, so a
-    /// release without an entry still ships; the next CI run then fails here
-    /// until its entry is written.
+    /// release without an entry still ships. A patch release may go without
+    /// one; after a bigger one the next CI run fails here until it is written.
     #[test]
     fn the_app_version_has_an_entry() {
-        let v = env!("CARGO_PKG_VERSION");
+        let v = concat!(env!("CARGO_PKG_VERSION_MAJOR"), ".", env!("CARGO_PKG_VERSION_MINOR"), ".0");
         assert!(!is_newer(v, latest()), "write the What's new entry for {v} (the newest is {})", latest());
         for pair in releases().windows(2) {
             assert!(is_newer(pair[0].number, pair[1].number), "{} is out of order", pair[0].number);

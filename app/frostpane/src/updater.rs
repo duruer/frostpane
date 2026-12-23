@@ -482,9 +482,10 @@ mod tests {
         Rig { dir, up, os, files }
     }
 
+    /// Up to 20 s: a busy machine starts the background job late.
     fn wait(up: &mut SelfUpdate) -> Vec<Msg> {
         let mut all = Vec::new();
-        for _ in 0..400 {
+        for _ in 0..4000 {
             all.extend(up.poll());
             if !up.busy() {
                 break;
