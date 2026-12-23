@@ -624,6 +624,7 @@ impl World {
         self.balls.absorb(&gathered, &self.ledges, now, dragging);
         self.balls.step(dt, now, &self.ledges, &input.pointer, &mut ball_events);
         self.route_balls(ball_events, out);
+        self.save_delivery(out);
         let open =
             self.snowballs && !dragging && !self.balls.dragging() && self.balls.count() < fp_snowballs::MAX_BALLS;
         self.feed.publish_targets(self.balls.targets(), open);
@@ -849,7 +850,7 @@ impl World {
         if cargo.is_empty() {
             return;
         }
-        self.queued = self.queue_len();
+        self.queued = self.visitors.deliveries();
         self.visitors.load(cargo.clone());
         if let Some(p) = self.visitors.carry_point() {
             self.board(&cargo, p);
@@ -887,15 +888,10 @@ impl World {
         }
     }
 
-    /// Deliveries waiting in the train queue.
-    fn queue_len(&self) -> usize {
-        self.visitors.save_json().get("trainQueue").and_then(Value::as_array).map_or(0, Vec::len)
-    }
-
     /// The train left: copies vanish, unless its screen went away before the
     /// cargo was queued; then the copy is all that is left and is let go.
     fn release_riders(&mut self) {
-        let queued = self.queue_len() > self.queued;
+        let queued = self.visitors.deliveries() > self.queued;
         for r in std::mem::take(&mut self.riders) {
             if r.boarded && queued {
                 self.vanish(r.pick);
@@ -915,6 +911,25 @@ impl World {
         if let Some(v) = &cargo.tree {
             self.grove.plant_cargo(v, x, screen);
         }
+    }
+
+    /// Unloaded cargo is saved where it stands, and only then taken off the
+    /// train queue, in one batch: a quit neither doubles nor loses it. Tried
+    /// again each frame while a save has to wait (something is in the air).
+    fn save_delivery(&mut self, out: &mut WorldOutput) {
+        let (tree, snowman) = self.visitors.unsaved_cargo();
+        let trees = if tree { self.grove.save_json() } else { None };
+        let snowmen = if snowman { self.balls.save_json() } else { None };
+        if trees.is_none() && snowmen.is_none() {
+            return;
+        }
+        self.visitors.cargo_saved(trees.is_some(), snowmen.is_some());
+        for (key, v) in [(KEY_TREES, trees), (KEY_SNOWMEN, snowmen)] {
+            if let Some(v) = v {
+                self.put(out, key, v);
+            }
+        }
+        self.put_visitors(out);
     }
 
     // ---- output ----

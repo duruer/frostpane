@@ -13,7 +13,8 @@
 //! offers to load a standing snowman or tree (`Fetch` timeline 5.3); the
 //! train leaves and returns as a delivery run on the next shown screen (or
 //! the same one) and unloads the cargo there (`Coming` + placement, 5.3).
-//! Deliveries are queued in `trainQueue` so a quit mid-run replays.
+//! Deliveries are queued in `trainQueue` so a quit mid-run replays. One leaves
+//! it when its cargo is in the saved trees and snowmen.
 //!
 //! Also here: [`quote`] (ui 3.9 deck selection, `quotesLeft*` prefs; the
 //! quote texts are in `fp-text`) and [`groundlife`] (other-weather 2.5,
@@ -329,6 +330,22 @@ impl Visitors {
     /// Cargo riding on a delivery run before placement (5.3 CargoAboard).
     pub fn cargo_aboard(&self) -> Option<&Cargo> {
         self.train.cargo_aboard()
+    }
+
+    /// Deliveries still to come.
+    pub fn deliveries(&self) -> usize {
+        self.train.queue_len()
+    }
+
+    /// Unloaded objects that are not in a save yet: `(tree, snowman)`.
+    pub fn unsaved_cargo(&self) -> (bool, bool) {
+        self.train.unsaved()
+    }
+
+    /// The world saved all standing trees or snowmen: what was unloaded is
+    /// among them and leaves `trainQueue`.
+    pub fn cargo_saved(&mut self, trees: bool, snowmen: bool) {
+        self.train.saved(trees, snowmen);
     }
 
     /// Current plough front on the screen with this frame (fight 4.7 panic).

@@ -894,6 +894,48 @@ fn empty_delivery_passes_without_stopping() {
 }
 
 #[test]
+fn an_unloaded_delivery_stays_queued_until_it_is_saved() {
+    let mut r = Rig::new(5);
+    let both = json!([{"id": 1, "from": "", "cargo": {"tree": {"a": 1}, "snowman": {"b": 2}}}]);
+    r.v.load_json(&json!({ "trainQueue": both }));
+    let ids = |r: &Rig| -> Vec<serde_json::Value> {
+        r.v.save_json()["trainQueue"].as_array().unwrap().iter().map(|d| d["id"].clone()).collect()
+    };
+    let unload = |r: &mut Rig| r.until(300.0, |_, ev| has(ev, |e| matches!(e, CharacterEvent::Unload { .. })));
+    unload(&mut r);
+    assert_eq!((r.v.deliveries(), r.v.unsaved_cargo()), (0, (true, true)));
+    assert_eq!(r.v.save_json()["trainQueue"], both);
+    // only what was saved leaves the queue
+    r.v.cargo_saved(true, false);
+    assert_eq!(r.v.unsaved_cargo(), (false, true));
+    assert_eq!(r.v.save_json()["trainQueue"][0]["cargo"], json!({"snowman": {"b": 2}}));
+    // the train that drives off does not bring it twice
+    let ev = r.run(200.0);
+    assert!(!has(&ev, |e| matches!(e, CharacterEvent::Unload { .. })));
+    // a stop before the save lost the object: it comes again
+    r.v.stop();
+    r.v.start(r.now);
+    assert_eq!((r.v.deliveries(), r.v.unsaved_cargo()), (1, (false, false)));
+    unload(&mut r);
+    r.v.cargo_saved(false, true);
+    assert!(ids(&r).is_empty());
+}
+
+#[test]
+fn a_long_frame_does_not_skip_the_unloading() {
+    let mut r = Rig::new(5);
+    r.v.load_json(&json!({"trainQueue": [{"id": 1, "cargo": {"tree": {"a": 1}}}]}));
+    let mut last = f64::NAN;
+    // the train stands still: the elf is about to unload
+    r.until(120.0, |r, _| {
+        let x = r.sprite(Owner::Character, 4).map_or(f64::NAN, |s| s.frame.x);
+        std::mem::replace(&mut last, x) == x
+    });
+    let ev = r.tick(60.0, &[], None, &[]);
+    assert!(has(&ev, |e| matches!(e, CharacterEvent::Unload { .. })));
+}
+
+#[test]
 fn elf_hop_arms_win_over_waving_but_not_carrying() {
     let hop = art::ElfLook { t: 0.3, walking: false, carrying: false, waving: true, hopping: true };
     assert_eq!(art::elf_angles(&hop).1, [0.9, -0.9]);

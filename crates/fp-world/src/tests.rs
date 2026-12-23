@@ -1004,6 +1004,136 @@ fn delivery_boards_cargo_aboard() {
     assert!(r.until(60.0, |r| r.world.balls.count() == 3 && r.world.grove.count() == 1));
 }
 
+// ---- quitting around a delivery ----
+
+/// A world with a tree and a snowman in the train queue, and one loose ball.
+fn delivery_rig() -> Rig {
+    let mut ball = saved_stack(300.0);
+    ball["Radii"] = json!([12.0]);
+    let mut saved = saved_with("standingSnowmen", json!([ball]));
+    let cargo = json!({"tree": saved_tree(), "snowman": saved_stack(0.0)});
+    saved.insert("trainQueue".into(), json!([{"id": 0, "from": "", "cargo": cargo}]));
+    Rig::with(saved, vec![snap_bare()])
+}
+
+/// The prefs file after the writes so far.
+fn file(r: &Rig) -> Map<String, Value> {
+    let mut m = delivery_rig().world.saved;
+    m.extend(r.prefs.iter().map(|(k, v)| (k.to_string(), v.clone())));
+    m
+}
+
+/// Trees and snowmen in a prefs file: `(standing, still on the train)`.
+fn found(m: &Map<String, Value>) -> [(usize, usize); 2] {
+    let list = |key: &str| m.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
+    let queued = |what: &str| list("trainQueue").iter().filter(|d| d["cargo"].get(what).is_some()).count();
+    let men = list("standingSnowmen").iter().filter(|s| s["Radii"].as_array().unwrap().len() == 3).count();
+    [(list("standingTrees").len(), queued("tree")), (men, queued("snowman"))]
+}
+
+fn delivered(r: &Rig) -> bool {
+    r.world.grove.count() == 1 && r.world.riders.is_empty()
+}
+
+#[test]
+fn a_kill_at_any_moment_neither_doubles_nor_loses_a_delivery() {
+    let mut r = delivery_rig();
+    let mut writes = 0;
+    for _ in 0..(80.0 / DT) as usize {
+        r.step(DT);
+        if r.prefs.len() != writes {
+            writes = r.prefs.len();
+            let now = found(&file(&r));
+            assert!(now.iter().all(|&(standing, queued)| standing + queued == 1), "{now:?}");
+        }
+    }
+    assert_eq!(found(&file(&r)), [(1, 0), (1, 0)]);
+}
+
+#[test]
+fn a_kill_during_a_ride_loses_nothing() {
+    for tree in [false, true] {
+        let mut saved = saved_with("standingSnowmen", json!([saved_stack(900.0)]));
+        let mut standing = saved_tree();
+        for (key, v) in [("Place", json!(0)), ("Across", json!(1300.0))] {
+            standing[key] = v;
+        }
+        saved.insert("standingTrees".into(), json!([standing]));
+        let mut r = Rig::with(saved.clone(), vec![snap_bare()]);
+        r.run(1.0);
+        r.world.command(Command::SendTrain, r.now);
+        assert!(r.until(60.0, |r| r.station().is_some()));
+        let choices = r.station().unwrap();
+        let (pick, _) = *choices.iter().find(|(p, _)| matches!(p, Pick::Tree(_)) == tree).unwrap();
+        r.world.command(Command::TrainFetch(pick), r.now);
+        for _ in 0..(150.0 / DT) as usize {
+            r.step(DT);
+            saved.extend(r.prefs.drain(..).map(|(k, v)| (k.to_string(), v)));
+            let now = found(&saved);
+            assert!(now.iter().all(|&(standing, queued)| standing + queued >= 1), "{now:?}");
+        }
+        assert_eq!(found(&saved), [(1, 0), (1, 0)]);
+    }
+}
+
+#[test]
+fn quitting_around_a_delivery_brings_it_exactly_once() {
+    // before the delivery, right after it, and while the train drives off
+    for wait in [None, Some(0.0), Some(1.5), Some(4.0)] {
+        let mut r = delivery_rig();
+        match wait {
+            None => assert!(r.until(60.0, |r| r.world.riders.len() == 2)),
+            Some(s) => {
+                assert!(r.until(90.0, delivered));
+                r.run(s);
+            }
+        }
+        r.world.shutdown(&mut r.out);
+        r.prefs.append(&mut r.out.prefs);
+        let mut next = Rig::with(file(&r), vec![snap_bare()]);
+        next.run(150.0);
+        assert_eq!((next.world.balls.count(), next.world.grove.count()), (4, 1), "{wait:?}");
+        assert_eq!(next.world.visitors.deliveries(), 0);
+    }
+}
+
+#[test]
+fn a_delivery_that_cannot_be_saved_yet_stays_queued() {
+    let mut r = delivery_rig();
+    r.run(1.0);
+    // the loose ball is held all the time: the snowmen cannot be saved
+    let ball = r.sprites_of(Owner::Ball)[0];
+    r.pointer.pos = Some(ball.frame.center());
+    r.pointer.hot = Some(ball.key);
+    r.step(DT);
+    r.pointer.left_down = true;
+    assert!(r.until(90.0, delivered));
+    r.run(40.0);
+    assert_eq!(found(&file(&r)), [(1, 0), (0, 1)]);
+    // a quit now brings the snowman again, and only him
+    let mut next = Rig::with(file(&r), vec![snap_bare()]);
+    next.run(150.0);
+    assert_eq!((next.world.balls.prey().len(), next.world.grove.count()), (1, 1));
+    // without one, letting go of the ball is enough
+    r.pointer.left_down = false;
+    r.run(3.0);
+    assert_eq!(found(&file(&r)), [(1, 0), (1, 0)]);
+    r.run(150.0);
+    assert_eq!((r.world.balls.prey().len(), r.world.grove.count()), (1, 1));
+}
+
+#[test]
+fn a_weather_change_after_a_delivery_does_not_repeat_it() {
+    let mut r = delivery_rig();
+    assert!(r.until(90.0, delivered));
+    r.run(1.0);
+    r.snowing = false;
+    r.run(1.0);
+    r.snowing = true;
+    r.run(150.0);
+    assert_eq!((r.world.balls.count(), r.world.grove.count()), (0, 1), "snowmen melt, trees stay");
+}
+
 #[test]
 fn shutdown_saves() {
     let mut r = Rig::new();

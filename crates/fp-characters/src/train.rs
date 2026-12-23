@@ -159,6 +159,9 @@ struct Puff {
 pub struct Train {
     look: TrainLook,
     queue: Vec<Delivery>,
+    /// Unloaded deliveries whose cargo is not in a save yet. They stay in
+    /// `trainQueue`, so a quit in between brings them again.
+    unsaved: Vec<Delivery>,
     next_id: i64,
     next_at: f64,
     summon: bool,
@@ -219,6 +222,8 @@ impl Train {
     pub(crate) fn start(&mut self, now: f64, rng: &mut impl Rng) {
         self.started = true;
         self.now = now;
+        // Cargo that was never saved did not survive the stop.
+        self.queue.splice(0..0, self.unsaved.drain(..));
         self.next_at = if self.queue.is_empty() { f64::INFINITY } else { now + rng.range(20.0, 40.0) };
     }
 
@@ -293,7 +298,23 @@ impl Train {
     }
 
     pub(crate) fn queue_json(&self) -> serde_json::Value {
-        serde_json::to_value(&self.queue).unwrap_or_default()
+        let all: Vec<&Delivery> = self.unsaved.iter().chain(&self.queue).collect();
+        serde_json::to_value(all).unwrap_or_default()
+    }
+
+    /// Unloaded objects that are not in a save yet: `(tree, snowman)`.
+    pub(crate) fn unsaved(&self) -> (bool, bool) {
+        let any = |f: fn(&Cargo) -> bool| self.unsaved.iter().any(|d| f(&d.cargo));
+        (any(|c| c.tree.is_some()), any(|c| c.snowman.is_some()))
+    }
+
+    /// The standing trees or snowmen were saved, unloaded ones included.
+    pub(crate) fn saved(&mut self, trees: bool, snowmen: bool) {
+        for d in &mut self.unsaved {
+            d.cargo.tree.take_if(|_| trees);
+            d.cargo.snowman.take_if(|_| snowmen);
+        }
+        self.unsaved.retain(|d| !d.cargo.is_empty());
     }
 
     pub(crate) fn load_queue(&mut self, v: &serde_json::Value) {
@@ -463,16 +484,19 @@ impl Train {
                 }
             }
             Phase::Stopped => {
+                // Also when a long frame (sleep) skips the elf's walk.
+                if t >= 2.3 && !run.placed {
+                    run.placed = true;
+                    let at = Vec2::new(tail - SPOT, run.screen.min_y() + 20.0);
+                    out.push(CharacterEvent::Burst { at, area: 220.0, velocity: Vec2::ZERO });
+                    let cargo = run.cargo.clone().unwrap_or_default();
+                    out.push(CharacterEvent::Unload { cargo, x: tail - SPOT, screen: run.screen });
+                    let first = self.queue.len().min(1);
+                    self.unsaved.extend(self.queue.drain(..first));
+                }
                 if t >= 4.7 {
                     run.go(Phase::Leaving, now);
                 } else {
-                    if t >= 2.3 && !run.placed {
-                        run.placed = true;
-                        let at = Vec2::new(tail - SPOT, run.screen.min_y() + 20.0);
-                        out.push(CharacterEvent::Burst { at, area: 220.0, velocity: Vec2::ZERO });
-                        let cargo = run.cargo.clone().unwrap_or_default();
-                        out.push(CharacterEvent::Unload { cargo, x: tail - SPOT, screen: run.screen });
-                    }
                     run.elf = Some(deliver_pose(t, now));
                 }
             }
@@ -548,7 +572,8 @@ impl Train {
             }
             out.push(CharacterEvent::Left);
         } else {
-            if !self.queue.is_empty() {
+            // One with nothing to unload; the others left the queue when unloaded.
+            if !run.placed && !self.queue.is_empty() {
                 self.queue.remove(0);
             }
             self.next_at = now + rng.range(60.0, 120.0);
