@@ -104,12 +104,12 @@ pub fn run_command(exe: &Path) -> String {
 }
 
 /// The exe a Run value starts: the quoted part, or for an unquoted value
-/// everything up to the first argument.
+/// everything up to the end of the program's name.
 pub fn run_target(command: &str) -> Option<PathBuf> {
     let c = command.trim();
     let exe = match c.strip_prefix('"') {
         Some(rest) => rest.split('"').next().unwrap_or_default(),
-        None => c.split(" --").next().unwrap_or_default().trim(),
+        None => c.to_ascii_lowercase().find(".exe").map_or(c, |i| &c[..i + 4]),
     };
     (!exe.is_empty()).then(|| PathBuf::from(exe))
 }
@@ -121,7 +121,8 @@ pub enum LoginEntry {
     Ours,
     /// It names a file that is gone: the app's folder was moved or replaced.
     Stale,
-    /// It starts another copy that still exists.
+    /// It starts another copy that still exists, or one that cannot be judged
+    /// now: its drive or network share is away, or the value is unusual.
     Other,
 }
 
@@ -132,11 +133,14 @@ pub fn login_entry(
     exists: impl Fn(&Path) -> bool,
     same: impl Fn(&Path, &Path) -> bool,
 ) -> LoginEntry {
-    match run_target(command) {
-        Some(t) if same(&t, exe) => LoginEntry::Ours,
-        Some(t) if exists(&t) => LoginEntry::Other,
-        _ => LoginEntry::Stale,
+    let Some(t) = run_target(command) else { return LoginEntry::Other };
+    if same(&t, exe) {
+        return LoginEntry::Ours;
     }
+    // The drive or share itself; empty for a path that starts elsewhere, such
+    // as `%VARIABLE%`.
+    let there = t.ancestors().last().is_some_and(&exists);
+    if there && !exists(&t) { LoginEntry::Stale } else { LoginEntry::Other }
 }
 
 /// StartupApproved check: a non-empty REG_BINARY whose first-byte bit 0 is set
@@ -442,9 +446,13 @@ mod tests {
         let old = run_command(Path::new("C:\\old\\frostpane.exe"));
         let same = |a: &Path, b: &Path| a == b;
         assert_eq!(login_entry(&run_command(exe), exe, |_| true, same), LoginEntry::Ours);
-        assert_eq!(login_entry(&old, exe, |_| false, same), LoginEntry::Stale);
+        let gone = |p: &Path| p != Path::new("C:\\old\\frostpane.exe");
+        assert_eq!(login_entry(&old, exe, gone, same), LoginEntry::Stale);
+        // The drive or share is away: the entry may be fine later.
+        assert_eq!(login_entry(&old, exe, |_| false, same), LoginEntry::Other);
+        assert_eq!(run_target("C:\\a b\\FP.EXE /x").as_deref(), Some(Path::new("C:\\a b\\FP.EXE")));
         assert_eq!(login_entry(&old, exe, |_| true, same), LoginEntry::Other);
-        assert_eq!(login_entry("", exe, |_| true, same), LoginEntry::Stale);
+        assert_eq!(login_entry("", exe, |_| true, same), LoginEntry::Other);
     }
 
     #[test]
