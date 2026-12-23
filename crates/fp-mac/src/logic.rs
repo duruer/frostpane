@@ -15,8 +15,9 @@ use std::path::{Path, PathBuf};
 
 // ---- window levels (CGWindowLevel.h) ---------------------------------------
 
-/// `kCGMinimumWindowLevel`.
-const MIN_LEVEL: i64 = i32::MIN as i64;
+/// `kCGMinimumWindowLevel`: `kCGBaseWindowLevel` plus the five levels of
+/// `kCGNumReservedBaseWindowLevels`.
+const MIN_LEVEL: i64 = i32::MIN as i64 + 5;
 /// `kCGDesktopIconWindowLevel`: Finder's desktop icons.
 pub const DESKTOP_ICON_LEVEL: i64 = MIN_LEVEL + 40;
 /// `kCGNormalWindowLevel`.
@@ -35,14 +36,16 @@ pub const PANEL_LEVEL: i64 = UNDER_DOCK_LEVEL;
 pub const FRONT_LEVEL: i64 = 26;
 /// Behind mode: the main panel right above the desktop icons.
 pub const BEHIND_LEVEL: i64 = DESKTOP_ICON_LEVEL + 1;
-/// Desktop-band sprites, one above the behind panel (Windows puts them right
-/// above the shell after the panel, so they end above it too).
-pub const DESKTOP_SPRITE_LEVEL: i64 = DESKTOP_ICON_LEVEL + 2;
+/// Desktop-band sprites, above the behind panel (Windows puts them right
+/// above the shell after the panel, so they end above it too) and above the
+/// desktop widgets: on the widgets' own level the last window clicked would
+/// be in front, and a widget could hide a sprite for good.
+pub const DESKTOP_SPRITE_LEVEL: i64 = WIDGET_LEVEL + 1;
 
 /// Desktop widgets (Notification Center's windows on the desktop), as the
 /// window list reports them (macOS 26), two above Finder's icons there. The
 /// owner name is localized, so the level identifies them.
-pub const WIDGET_LEVEL: i64 = MIN_LEVEL + 47;
+pub const WIDGET_LEVEL: i64 = DESKTOP_ICON_LEVEL + 2;
 /// Transparent margin around a widget's card inside its window, in points
 /// (a small widget: a 180-point window around a 160-point card).
 pub const WIDGET_MARGIN: f64 = 10.0;
@@ -561,7 +564,11 @@ mod tests {
 
     #[test]
     fn levels() {
-        assert_eq!(DESKTOP_ICON_LEVEL, -2_147_483_608);
+        // CGWindowLevel.h: INT32_MIN + 5 reserved + 20 (desktop) + 20 (icons).
+        assert_eq!(DESKTOP_ICON_LEVEL, -2_147_483_603);
+        // As measured in the window list of macOS 26.
+        assert_eq!(WIDGET_LEVEL, -2_147_483_601);
+        const { assert!(DESKTOP_ICON_LEVEL < BEHIND_LEVEL && WIDGET_LEVEL < DESKTOP_SPRITE_LEVEL) };
         const { assert!(BEHIND_LEVEL < DESKTOP_SPRITE_LEVEL && DESKTOP_SPRITE_LEVEL < NORMAL_LEVEL) };
         const { assert!(PANEL_LEVEL < DOCK_LEVEL && DOCK_LEVEL < FRONT_LEVEL) };
         assert!(dock_above(UNDER_DOCK_LEVEL) && dock_above(DESKTOP_SPRITE_LEVEL));

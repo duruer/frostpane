@@ -97,6 +97,18 @@ pub fn all_on_screen() -> Vec<RawWindow> {
 mod tests {
     use super::*;
 
+    /// The level constants of `logic` against the system's own.
+    #[test]
+    fn levels_match_the_system() {
+        use objc2_core_graphics::{CGWindowLevelForKey, CGWindowLevelKey};
+        let level = |k| i64::from(CGWindowLevelForKey(k));
+        assert_eq!(level(CGWindowLevelKey::DesktopIconWindowLevelKey), logic::DESKTOP_ICON_LEVEL);
+        assert_eq!(level(CGWindowLevelKey::NormalWindowLevelKey), logic::NORMAL_LEVEL);
+        assert_eq!(level(CGWindowLevelKey::UtilityWindowLevelKey), logic::UNDER_DOCK_LEVEL);
+        assert_eq!(level(CGWindowLevelKey::DockWindowLevelKey), logic::DOCK_LEVEL);
+        assert_eq!(level(CGWindowLevelKey::StatusWindowLevelKey) + 1, logic::FRONT_LEVEL);
+    }
+
     /// Porting design 5.4: bounds, layer and owner come back without Screen
     /// Recording permission (CI runners never grant it).
     #[test]
