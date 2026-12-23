@@ -722,7 +722,7 @@ impl Core {
                 self.rebuild_pending = true;
             }
         }
-        let rescaled = self.overlay.as_ref().is_some_and(OverlayHost::rescaled);
+        let rescaled = self.overlay.as_ref().is_some_and(OverlayHost::needs_rebuild);
         if take_rebuild(&mut self.rebuild_pending, rescaled) {
             self.rebuild_displays(rescaled);
         }

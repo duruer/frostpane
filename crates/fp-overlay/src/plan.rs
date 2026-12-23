@@ -212,6 +212,52 @@ impl Stager {
     }
 }
 
+/// When to build the overlay again after a build failed (no GPU during a
+/// driver update). The wait doubles from [`Retry::FIRST`] up to
+/// [`Retry::MAX`] and starts over once a build lasted [`Retry::STABLE`].
+/// Times are seconds.
+#[derive(Clone, Debug)]
+pub struct Retry {
+    wait: f64,
+    due: Option<f64>,
+    /// Start of the current good build.
+    built: Option<f64>,
+}
+
+impl Default for Retry {
+    fn default() -> Self {
+        Self { wait: Self::FIRST, due: None, built: None }
+    }
+}
+
+impl Retry {
+    pub const FIRST: f64 = 2.0;
+    pub const MAX: f64 = 60.0;
+    pub const STABLE: f64 = 60.0;
+
+    /// A build succeeded.
+    pub fn built(&mut self, now: f64) {
+        self.due = None;
+        self.built = Some(now);
+    }
+
+    /// A build failed or broke: schedules the next one (once).
+    pub fn failed(&mut self, now: f64) {
+        if self.built.take().is_some_and(|b| now - b >= Self::STABLE) {
+            self.wait = Self::FIRST;
+        }
+        if self.due.is_none() {
+            self.due = Some(now + self.wait);
+            self.wait = (self.wait * 2.0).min(Self::MAX);
+        }
+    }
+
+    /// True once when the scheduled build is due.
+    pub fn due(&mut self, now: f64) -> bool {
+        self.due.take_if(|d| *d <= now).is_some()
+    }
+}
+
 /// Frame pacing and per-frame cost of one render thread, summed over a
 /// report period (`FROSTPANE_LOG=debug`). Times are seconds.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -399,6 +445,36 @@ mod tests {
         s.at(0.0, 0.1, t1, Act::PlaceBehind);
         s.at(0.0, 0.1, t2, Act::AttachAbove);
         assert_eq!(s.due(1.0), vec![Act::AttachAbove]);
+    }
+
+    #[test]
+    fn retries_slow_down_and_start_over() {
+        let mut r = Retry::default();
+        r.built(0.0);
+        assert!(!r.due(1e9));
+        let (mut now, mut waits) = (100.0, Vec::new());
+        for _ in 0..7 {
+            r.failed(now);
+            // Reported again while scheduled: no change.
+            r.failed(now + 0.5);
+            let at = r.due.expect("scheduled");
+            assert!(!r.due(at - 0.01));
+            assert!(r.due(at) && !r.due(at + 1.0), "due once");
+            waits.push(at - now);
+            now = at;
+        }
+        assert_eq!(waits, vec![2.0, 4.0, 8.0, 16.0, 32.0, 60.0, 60.0]);
+        // A build that breaks soon keeps the long wait, a stable one resets it.
+        r.built(1000.0);
+        r.failed(1010.0);
+        assert!(!r.due(1069.0) && r.due(1070.0));
+        r.built(2000.0);
+        r.failed(2060.0);
+        assert!(r.due(2062.0));
+        // A good build cancels a scheduled one.
+        r.failed(3000.0);
+        r.built(3001.0);
+        assert!(!r.due(1e9));
     }
 
     #[test]

@@ -26,8 +26,8 @@
 //! overlay.update(&poll.screens, poll.interval, poll.to_other_space);
 //! // every 1 s (dock tick), then re-raise the layered object windows:
 //! overlay.keep_on_top();
-//! // after WM_DPICHANGED or a display change:
-//! if overlay.rescaled() { overlay.rebuild(&monitors)?; }
+//! // after WM_DPICHANGED, a display change or a failed rebuild:
+//! if overlay.needs_rebuild() { overlay.rebuild(&monitors)?; }
 //! ```
 //!
 //! Staged transitions (behind-windows hand-over, parked panels) advance on a
@@ -47,7 +47,9 @@ use fp_core::falling::Falling;
 use fp_core::surface::ScreenSnap;
 use fp_core::wind::Wind;
 use fp_platform::overlay::OverlayBackend;
+use std::cell::RefCell;
 use std::sync::Arc;
+use std::time::Instant;
 
 /// Builds the simulation of one panel (called on the UI thread, again for
 /// every rebuild). The app reads reduced motion here and picks the seed.
@@ -75,7 +77,6 @@ impl Default for Config {
 
 /// The host's API with the backend type erased.
 trait HostOps {
-    fn config(&self) -> Config;
     fn panels(&self) -> usize;
     fn frames(&self) -> u64;
     fn infos(&self) -> Vec<PanelInfo>;
@@ -93,9 +94,6 @@ trait HostOps {
 }
 
 impl<B: OverlayBackend> HostOps for host::Host<B> {
-    fn config(&self) -> Config {
-        host::Host::config(self)
-    }
     fn panels(&self) -> usize {
         host::Host::panels(self)
     }
@@ -149,6 +147,11 @@ pub struct OverlayHost {
     /// failed rebuild left no panels.
     rescaled: Box<dyn Fn() -> bool>,
     inner: Option<Box<dyn HostOps>>,
+    /// The settings, kept here so they outlive a failed rebuild.
+    cfg: RefCell<Config>,
+    /// Time base of `retry`.
+    epoch: Instant,
+    retry: RefCell<plan::Retry>,
 }
 
 impl OverlayHost {
@@ -161,20 +164,53 @@ impl OverlayHost {
         let make: MakeHost = Box::new(move |m: &[MonitorInfo], cfg: Config| {
             host::Host::new(backend.clone(), m, cfg).map(|h| Box::new(h) as Box<dyn HostOps>)
         });
-        let inner = make(monitors, Config::default())?;
-        Ok(Self { make, rescaled, inner: Some(inner) })
+        Self::with(make, rescaled, monitors)
+    }
+
+    fn with(make: MakeHost, rescaled: Box<dyn Fn() -> bool>, monitors: &[MonitorInfo]) -> Result<Self, String> {
+        let cfg = Config::default();
+        let inner = make(monitors, cfg.clone())?;
+        let mut retry = plan::Retry::default();
+        retry.built(0.0);
+        Ok(Self {
+            make,
+            rescaled,
+            inner: Some(inner),
+            cfg: RefCell::new(cfg),
+            epoch: Instant::now(),
+            retry: RefCell::new(retry),
+        })
+    }
+
+    fn now(&self) -> f64 {
+        self.epoch.elapsed().as_secs_f64()
     }
 
     /// Tears every panel down and builds new ones for `monitors` (display or
     /// DPI change, screen selection). Effect, share, wind, lightning,
-    /// keep-clear and behind-windows settings carry over. On error the host
-    /// has no panels until the next successful rebuild.
+    /// keep-clear and behind-windows settings carry over, also past a failed
+    /// rebuild. On error the host has no panels until the next successful
+    /// rebuild; [`OverlayHost::needs_rebuild`] says when to try again.
     pub fn rebuild(&mut self, monitors: &[MonitorInfo]) -> Result<(), String> {
-        let cfg = self.inner.as_ref().map(|h| h.config()).unwrap_or_default();
         // Full teardown first: two overlays never coexist.
         self.inner = None;
-        self.inner = Some((self.make)(monitors, cfg)?);
-        Ok(())
+        let made = (self.make)(monitors, self.cfg.borrow().clone());
+        let now = self.now();
+        let mut retry = self.retry.borrow_mut();
+        match made {
+            Ok(h) => {
+                self.inner = Some(h);
+                retry.built(now);
+                Ok(())
+            }
+            Err(e) => {
+                // Without monitors there is nothing to retry until they return.
+                if !monitors.is_empty() {
+                    retry.failed(now);
+                }
+                Err(e)
+            }
+        }
     }
 
     /// Number of live panels.
@@ -195,6 +231,7 @@ impl OverlayHost {
     /// Sets (or removes with `None`) the weather. Every panel gets a fresh
     /// simulation from the factory, with the stored settings applied.
     pub fn set_effect(&self, factory: Option<EffectFactory>) {
+        self.cfg.borrow_mut().factory = factory.clone();
         if let Some(h) = &self.inner {
             h.set_effect(factory);
         }
@@ -203,24 +240,28 @@ impl OverlayHost {
     /// Density multiplier pushed to every simulation (3.7: 0.5 on battery
     /// saver times the storm strength).
     pub fn set_share(&self, share: f64) {
+        self.cfg.borrow_mut().share = share;
         if let Some(h) = &self.inner {
             h.set_share(share);
         }
     }
 
     pub fn set_wind(&self, wind: Wind) {
+        self.cfg.borrow_mut().wind = wind;
         if let Some(h) = &self.inner {
             h.set_wind(wind);
         }
     }
 
     pub fn set_lightning(&self, on: bool) {
+        self.cfg.borrow_mut().lightning = on;
         if let Some(h) = &self.inner {
             h.set_lightning(on);
         }
     }
 
     pub fn set_keep_clear(&self, on: bool) {
+        self.cfg.borrow_mut().keep_clear = on;
         if let Some(h) = &self.inner {
             h.set_keep_clear(on);
         }
@@ -229,6 +270,7 @@ impl OverlayHost {
     /// Behind-windows mode. Snow moves to the staged two-panel arrangement
     /// (0.1 s hand-over steps); other weather sits behind all windows at once.
     pub fn set_behind_windows(&self, on: bool) {
+        self.cfg.borrow_mut().behind = on;
         if let Some(h) = &self.inner {
             h.set_behind_windows(on);
         }
@@ -267,6 +309,14 @@ impl OverlayHost {
         (self.rescaled)()
     }
 
+    /// True when the app should call [`OverlayHost::rebuild`] now: once after
+    /// a panel's DPI changed, and once per retry after a failed rebuild (the
+    /// wait between retries grows, see [`plan::Retry`]).
+    pub fn needs_rebuild(&self) -> bool {
+        let retry = self.retry.borrow_mut().due(self.now());
+        self.rescaled() || retry
+    }
+
     /// Runs staged steps that are due. Normally driven by an internal timer.
     pub fn tick(&self) {
         if let Some(h) = &self.inner {
@@ -278,5 +328,100 @@ impl OverlayHost {
     /// the app's own tick (never on Windows).
     pub fn needs_tick(&self) -> bool {
         self.inner.as_ref().is_some_and(|h| h.needs_tick())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fp_core::PixelRect;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    /// A host without windows or a GPU.
+    struct Fake;
+
+    impl HostOps for Fake {
+        fn panels(&self) -> usize {
+            1
+        }
+        fn frames(&self) -> u64 {
+            0
+        }
+        fn infos(&self) -> Vec<PanelInfo> {
+            Vec::new()
+        }
+        fn set_effect(&self, _: Option<EffectFactory>) {}
+        fn set_share(&self, _: f64) {}
+        fn set_wind(&self, _: Wind) {}
+        fn set_lightning(&self, _: bool) {}
+        fn set_keep_clear(&self, _: bool) {}
+        fn set_behind_windows(&self, _: bool) {}
+        fn update(&self, _: &[ScreenSnap], _: f64, _: bool) {}
+        fn keep_on_top(&self) {}
+        fn set_under_dock(&self, _: Vec<isize>) {}
+        fn tick(&self) {}
+        fn needs_tick(&self) -> bool {
+            false
+        }
+    }
+
+    struct Rig {
+        host: OverlayHost,
+        /// The next builds fail.
+        fail: Rc<Cell<bool>>,
+        /// Settings of the latest build.
+        built: Rc<RefCell<Config>>,
+        monitors: Vec<MonitorInfo>,
+    }
+
+    fn rig() -> Rig {
+        let (fail, built) = (Rc::new(Cell::new(false)), Rc::new(RefCell::new(Config::default())));
+        let (f, b) = (fail.clone(), built.clone());
+        let make: MakeHost = Box::new(move |_: &[MonitorInfo], cfg: Config| {
+            if f.get() {
+                return Err("no adapter".into());
+            }
+            *b.borrow_mut() = cfg;
+            Ok(Box::new(Fake) as Box<dyn HostOps>)
+        });
+        let px = PixelRect::new(0, 0, 640, 360);
+        let m = MonitorInfo { id: "m".into(), name: "m".into(), pixels: px, work: px, scale: 1.0, primary: true };
+        let monitors = vec![m];
+        let host = OverlayHost::with(make, Box::new(|| false), &monitors).expect("host");
+        Rig { host, fail, built, monitors }
+    }
+
+    #[test]
+    fn settings_survive_a_failed_rebuild() {
+        let mut r = rig();
+        r.host.set_share(2.5);
+        r.host.set_wind(Wind::StrongLeft);
+        r.host.set_behind_windows(true);
+        r.fail.set(true);
+        assert!(r.host.rebuild(&r.monitors).is_err());
+        assert_eq!(r.host.panels(), 0);
+        // Changed while there are no panels: kept as well.
+        r.host.set_lightning(false);
+        r.host.set_keep_clear(true);
+        r.fail.set(false);
+        r.host.rebuild(&r.monitors).expect("rebuild");
+        let c = r.built.borrow();
+        assert_eq!((c.share, c.wind, c.behind, c.lightning, c.keep_clear), (2.5, Wind::StrongLeft, true, false, true));
+    }
+
+    #[test]
+    fn a_failed_rebuild_is_retried_while_monitors_exist() {
+        let mut r = rig();
+        r.fail.set(true);
+        assert!(r.host.rebuild(&[]).is_err());
+        assert!(!r.host.retry.borrow_mut().due(1e9), "no monitors, no retry");
+        assert!(r.host.rebuild(&r.monitors).is_err());
+        assert!(!r.host.needs_rebuild(), "not at once");
+        assert!(r.host.retry.borrow_mut().due(1e9));
+        assert!(r.host.rebuild(&r.monitors).is_err());
+        r.fail.set(false);
+        r.host.rebuild(&r.monitors).expect("rebuild");
+        assert!(!r.host.retry.borrow_mut().due(1e9), "nothing left to retry");
     }
 }

@@ -690,10 +690,6 @@ impl<B: OverlayBackend> Host<B> {
         lock(&self.state)
     }
 
-    pub(crate) fn config(&self) -> Config {
-        self.st().cfg.clone()
-    }
-
     pub(crate) fn panels(&self) -> usize {
         self.st().screens.len()
     }
