@@ -1,5 +1,41 @@
 # Changelog
 
+## [1.3.3](https://github.com/duruer/frostpane/compare/v1.3.2...v1.3.3) (2026-12-23)
+
+
+### Bug Fixes
+
+* ask again when an update loses the macOS Accessibility grant ([b915ef8](https://github.com/duruer/frostpane/commit/b915ef80e7ea29142ae0c4fea5722a7610b35b61))
+* bring the weather back after the GPU device was lost ([79dd0fc](https://github.com/duruer/frostpane/commit/79dd0fcefe4d121a48433ecdaca3da045ba48c7e))
+* deliver by train exactly once when quitting ([22908f3](https://github.com/duruer/frostpane/commit/22908f3c73fb10f44c440239441c34cb6d03e226))
+* deliver Linux system events to the app ([81785dc](https://github.com/duruer/frostpane/commit/81785dcce142b1c7b9ecf6191c57a2c20ee59176))
+* do not restart after the update card was closed ([1e3a3ac](https://github.com/duruer/frostpane/commit/1e3a3acac5d3820584b8424f6b073caf12cd9602))
+* draw the weather on a display wider than 8192 points ([f711c45](https://github.com/duruer/frostpane/commit/f711c45cd528c24b6be6ccf9188317256a81c39e))
+* finish wallpaper packs whose drawing was interrupted ([cf4917c](https://github.com/duruer/frostpane/commit/cf4917cef24d0793423a6d16240d6293b7609fa4))
+* follow winit's DPI rule on X11 ([33137b8](https://github.com/duruer/frostpane/commit/33137b8c2ffb42ad5f40cea08b21e527f31f2e3f))
+* forget the old city's weather when the city is cleared ([8557f3d](https://github.com/duruer/frostpane/commit/8557f3d7198c0a3706597e2a35bf09a13c13bf47))
+* hold the automatic install after the update card was closed ([f535008](https://github.com/duruer/frostpane/commit/f535008f9645ae088757b084616ccd199cbe53fa))
+* ignore the Dock's clear full-screen window on macOS ([b4b5127](https://github.com/duruer/frostpane/commit/b4b512700b5273a41a0e521181618aca1177ff48))
+* keep a copy of an unreadable settings file ([9c1b24c](https://github.com/duruer/frostpane/commit/9c1b24cc4d6cb595b5ea1d1d584064160f2a759b))
+* keep behind-windows weather above the wallpaper on a split desktop ([0313c88](https://github.com/duruer/frostpane/commit/0313c88b0231d54ca547a31fb7a2d6e37d818484))
+* keep launch at login working after the app folder was moved ([3c2ca18](https://github.com/duruer/frostpane/commit/3c2ca186aa06ed7b8434bf9d2d25b0b20507a37e))
+* keep objects pulled to the bottom edge on their monitor ([cf79359](https://github.com/duruer/frostpane/commit/cf7935951fea9996ef0855ab7b6ac5517bd40253))
+* keep the tree card's buttons inside the card ([1bcb62e](https://github.com/duruer/frostpane/commit/1bcb62e8cf49e6493ef94c03e21845fd259675df))
+* keep the weather settings when an overlay rebuild fails, and retry it ([409e03e](https://github.com/duruer/frostpane/commit/409e03e0df34f0b42a7c371d5221f1eebac7bf25))
+* land balls and trees only on a floor they were above ([4a4c8c8](https://github.com/duruer/frostpane/commit/4a4c8c84b416b8021295e88b2a5fed83cc917df9))
+* leave the login entry alone while its drive is away ([2825815](https://github.com/duruer/frostpane/commit/28258157368a72bd99849af4065d0b8069d07412))
+* let the gift box land on the floor of its own monitor ([4fd6e80](https://github.com/duruer/frostpane/commit/4fd6e80a6ae8f32c2796748e76803735d9b11893))
+* let the yeti chase the train again ([7845bf6](https://github.com/duruer/frostpane/commit/7845bf630d8687f122e5b534ff8075ab95e5a8c4))
+* list every release under What's new ([7027041](https://github.com/duruer/frostpane/commit/70270412a770ec96229eca3c9230a647e466dd1d))
+* make the decoration picker large enough for its content ([2fa6e1a](https://github.com/duruer/frostpane/commit/2fa6e1a8f616e36759a61a2c1b2ad5222b3a57c8))
+* notice when the taskbar changes the work area ([68f812f](https://github.com/duruer/frostpane/commit/68f812f659a97f950c5f604d74a84383c09e65b4))
+* put macOS desktop windows above Finder's icons ([4ab150a](https://github.com/duruer/frostpane/commit/4ab150a06407766579d132281601ada9c1112d23))
+* quit without waiting for a request in flight ([b2768fb](https://github.com/duruer/frostpane/commit/b2768fbeae964ba11a23ced6f496d1cd5372785e))
+* remove the previous exe soon after an update ([07820b3](https://github.com/duruer/frostpane/commit/07820b3403e0bab6628b20bba3a5b94a91cbdae1))
+* save settings even when the first backup name is blocked ([5915aae](https://github.com/duruer/frostpane/commit/5915aae633fdf28175b837b530e043fb7217ae9c))
+* show the window when the running macOS app is opened again ([8a5c1c7](https://github.com/duruer/frostpane/commit/8a5c1c751266c200245a66339d0d0b51f1b22830))
+* stop darkening day and night thumbnails twice ([56fd809](https://github.com/duruer/frostpane/commit/56fd809698a472267f5ae42e43956c84cd709d5e))
+
 ## [1.3.2](https://github.com/duruer/frostpane/compare/v1.3.1...v1.3.2) (2026-12-23)
 
 
