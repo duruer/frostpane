@@ -784,7 +784,7 @@ impl Cards {
                     for t in Topper::ALL {
                         let icon = tex.pixmap(ui.ctx(), &format!("topper:{t:?}"), |s| fp_trees::topper_icon(t, s));
                         let name = fp_text::topper_name(lang, &format!("{t:?}")).unwrap_or("");
-                        if chip(ui, vec2(50.0, 60.0), icon.as_ref(), 30.0, name, c.look.topper == Some(t), true)
+                        if chip(ui, vec2(48.0, 60.0), icon.as_ref(), 30.0, name, c.look.topper == Some(t), true)
                             .clicked()
                         {
                             c.look = c.look.topper_clicked(t);
