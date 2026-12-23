@@ -417,6 +417,12 @@ impl ModeTimer {
         }
     }
 
+    /// A check failed: run again after `wait` seconds instead of a full
+    /// period. A stopped timer stays stopped.
+    pub fn retry(&mut self, now: f64, wait: f64) {
+        self.next = self.next.map(|t| t.min(now + wait));
+    }
+
     /// Settings-change hook (2.3-2.5): restart only when `on` differs from
     /// "timer running", so redundant sets keep the 3 h clock.
     pub fn sync(&mut self, on: bool, now: f64) {

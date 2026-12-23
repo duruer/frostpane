@@ -1178,7 +1178,10 @@ impl Core {
                 let c = self.weathers.set_outside(o);
                 self.apply_changes(c);
             }
-            Event::ForecastFailed => {}
+            Event::ForecastFailed => {
+                log::warn!("forecast failed, trying again later");
+                self.sources.retry_forecast(self.clock.now());
+            }
             Event::Cities { query, result } => self.shell.city_results(&query, result),
             Event::Update { asked, outcome } => match outcome {
                 UpdateOutcome::Newer(r) => {

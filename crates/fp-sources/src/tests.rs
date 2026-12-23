@@ -239,6 +239,17 @@ fn timer() {
     assert!(l.due(MODE_PERIOD_S + 500.0));
     assert!(!l.due(2.0 * MODE_PERIOD_S + 499.0));
     assert!(l.due(2.0 * MODE_PERIOD_S + 500.0));
+    // A failed check runs again soon, never later than planned.
+    let mut r = ModeTimer::default();
+    r.retry(0.0, 60.0);
+    assert!(!r.running());
+    r.run(true, 0.0);
+    assert!(r.due(0.0));
+    r.retry(5.0, 60.0);
+    assert!(!r.due(64.0));
+    assert!(r.due(65.0));
+    r.retry(65.0, 2.0 * MODE_PERIOD_S);
+    assert!(r.due(65.0 + MODE_PERIOD_S));
 }
 
 #[test]

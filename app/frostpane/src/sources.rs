@@ -18,6 +18,10 @@ pub const RELEASE_URL: &str = "https://api.github.com/repos/duruer/frostpane/rel
 pub const FIRST_CHECK_S: f64 = 20.0;
 /// Period of the release check after the first one.
 pub const CHECK_EVERY_S: f64 = 4.0 * 3600.0;
+/// Wait after a failed forecast; doubles with every further failure.
+const RETRY_FIRST_S: f64 = 60.0;
+/// Longest wait between forecast retries.
+const RETRY_MAX_S: f64 = 1800.0;
 
 #[derive(Clone, Debug, PartialEq)]
 enum Job {
@@ -67,6 +71,8 @@ pub struct Sources {
     match_timer: ModeTimer,
     random_timer: ModeTimer,
     season_timer: ModeTimer,
+    /// Wait before the next forecast retry.
+    retry_wait: f64,
     update_next: Option<f64>,
     current_version: String,
 }
@@ -80,6 +86,7 @@ impl Sources {
             match_timer: ModeTimer::default(),
             random_timer: ModeTimer::default(),
             season_timer: ModeTimer::default(),
+            retry_wait: RETRY_FIRST_S,
             update_next: Some(now + FIRST_CHECK_S),
             current_version: current_version.to_string(),
         }
@@ -95,13 +102,22 @@ impl Sources {
     /// Wake from sleep (weather-sources 2.3, 2.5): match and season restart
     /// and run at once. Random has no resume hook.
     pub fn resume(&mut self, s: &Settings, now: f64) {
+        self.retry_wait = RETRY_FIRST_S;
         self.match_timer.run(s.match_weather, now);
         self.season_timer.run(s.match_season, now);
     }
 
     /// Check again right now (a new city was chosen).
     pub fn refresh_forecast(&mut self, s: &Settings, now: f64) {
+        self.retry_wait = RETRY_FIRST_S;
         self.match_timer.run(s.match_weather, now);
+    }
+
+    /// A forecast failed: try again soon instead of in 3 h. The network is
+    /// often not up yet at login or right after a resume.
+    pub fn retry_forecast(&mut self, now: f64) {
+        self.match_timer.retry(now, self.retry_wait);
+        self.retry_wait = (self.retry_wait * 2.0).min(RETRY_MAX_S);
     }
 
     /// Which timers fire at `now`.
@@ -164,6 +180,7 @@ impl Sources {
             out.push(match job {
                 Job::Forecast => match reply.body.ok().as_deref().and_then(openmeteo::parse_forecast) {
                     Some(cur) => {
+                        self.retry_wait = RETRY_FIRST_S;
                         let (month, south) = env();
                         let o = openmeteo::map_condition(&cur, month, south);
                         Event::Outside(Outside { weather: o.weather, heavy: o.heavy, lightning: o.lightning })
@@ -261,6 +278,44 @@ mod tests {
         assert!(d.forecast && d.season && !d.random);
         s.refresh_forecast(&set, 500.0);
         assert!(s.due(500.0).forecast);
+    }
+
+    #[test]
+    fn failed_forecast_is_retried_soon() {
+        let set = Settings { match_weather: true, ..Settings::default() };
+        let mut s = sources();
+        s.sync(&set, 0.0);
+        assert!(s.due(0.0).forecast);
+        // 1, 2, 4, ... minutes, at most half an hour
+        let mut now = 0.0;
+        for wait in [60.0, 120.0, 240.0, 480.0, 960.0, 1800.0, 1800.0] {
+            s.retry_forecast(now);
+            assert!(!s.due(now + wait - 1.0).forecast, "{wait}");
+            now += wait;
+            assert!(s.due(now).forecast, "{wait}");
+        }
+        // A forecast that arrives, a new city and a resume start over.
+        let restarts: [fn(&mut Sources, &Settings); 3] = [
+            |s, _| {
+                assert!(s.request_forecast(&city()));
+                assert_eq!(s.wait_events(1, || (1, false)).len(), 1);
+            },
+            |s, set| s.refresh_forecast(set, 0.0),
+            |s, set| s.resume(set, 0.0),
+        ];
+        for restart in restarts {
+            s.retry_forecast(now);
+            restart(&mut s, &set);
+            s.due(now);
+            s.retry_forecast(now);
+            assert!(!s.due(now + 59.0).forecast);
+            assert!(s.due(now + 60.0).forecast);
+            now += 60.0;
+        }
+        // The mode was turned off meanwhile: nothing to retry.
+        s.sync(&Settings::default(), now);
+        s.retry_forecast(now);
+        assert!(!s.due(now + 1e6).forecast);
     }
 
     #[test]
