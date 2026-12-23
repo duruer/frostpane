@@ -1,15 +1,17 @@
 //! Generated wallpaper packs (ui 3.2: the rewrite ships its own art).
 //!
 //! A pack is `<id>-<slot>.jpg` for the 8 day slots. At startup every pack
-//! whose midday still is missing gets drawn procedurally (sky tinted per
+//! with a missing still gets it drawn procedurally (sky tinted per
 //! slot, a ground silhouette and the effect's marks) and written as JPEG.
-//! Existing files are never touched, so user or later shipped art wins.
+//! Existing files are never touched, so user or later shipped art wins;
+//! only a file without content (a power loss) counts as missing.
 
 use fp_core::effect::EffectKind;
 use fp_paint::tiny_skia::Pixmap;
 use fp_paint::{Sketch, Trace, hex, rgba};
 use fp_sources::daynight::{self, Slot};
 use fp_ui::wallpapers::ORDER;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::mpsc::{Receiver, channel};
 
@@ -120,15 +122,30 @@ pub fn encode(pm: &Pixmap) -> Option<Vec<u8>> {
 }
 
 /// Write `bytes` to `path` through a temp file so a half file never shows.
+/// Synced before the rename, or a power loss could leave an empty still.
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let tmp = path.with_extension("jpg.tmp");
-    std::fs::write(&tmp, bytes)?;
+    let mut f = std::fs::File::create(&tmp)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    drop(f);
     std::fs::rename(&tmp, path)
 }
 
-/// Packs whose midday still is missing from `dir`.
+/// True when the still exists and has content: a file that is empty or
+/// starts with NUL bytes lost its data. One that cannot be read now stays.
+fn drawn(path: &Path) -> bool {
+    let mut head = [0u8; 2];
+    match std::fs::File::open(path).and_then(|mut f| f.read(&mut head)) {
+        Ok(n) => n > 0 && head != [0, 0],
+        Err(_) => path.exists(),
+    }
+}
+
+/// Packs with at least one of the 8 stills missing from `dir`.
 pub fn missing(dir: &Path) -> Vec<EffectKind> {
-    ORDER.iter().copied().filter(|e| !dir.join(daynight::file_name(e.wallpaper_id(), Slot::Midday)).is_file()).collect()
+    let whole = |e: &EffectKind| Slot::ALL.iter().all(|s| drawn(&dir.join(daynight::file_name(e.wallpaper_id(), *s))));
+    ORDER.iter().copied().filter(|e| !whole(e)).collect()
 }
 
 /// Draw every missing pack at `w` x `h`; returns the number of files written.
@@ -142,7 +159,7 @@ pub fn ensure_packs_sized(dir: &Path, w: u32, h: u32) -> usize {
     for effect in todo {
         for slot in Slot::ALL {
             let path = dir.join(daynight::file_name(effect.wallpaper_id(), slot));
-            if path.exists() {
+            if drawn(&path) {
                 continue;
             }
             let ok =
@@ -221,11 +238,38 @@ mod tests {
     }
 
     #[test]
+    fn an_interrupted_pack_is_finished_later() {
+        let d = tmp("interrupted");
+        ensure_packs_sized(&d, 32, 20);
+        let still = |s| d.join(daynight::file_name(EffectKind::Snow.wallpaper_id(), s));
+        let midday = std::fs::read(still(Slot::Midday)).unwrap();
+        // The app ended after midday; two older stills lost their content.
+        for s in [Slot::Golden, Slot::Sunset, Slot::Dusk, Slot::Night] {
+            std::fs::remove_file(still(s)).unwrap();
+        }
+        std::fs::write(still(Slot::Dawn), b"").unwrap();
+        std::fs::write(still(Slot::Morning), [0u8; 64]).unwrap();
+        // What a write that never finished leaves behind.
+        std::fs::write(still(Slot::Night).with_extension("jpg.tmp"), b"\xFF\xD8half").unwrap();
+        assert_eq!(missing(&d), [EffectKind::Snow]);
+        assert_eq!(ensure_packs_sized(&d, 16, 10), 6);
+        assert!(missing(&d).is_empty());
+        for s in Slot::ALL {
+            assert_eq!(std::fs::read(still(s)).unwrap()[..2], [0xFF, 0xD8]);
+        }
+        assert_eq!(std::fs::read(still(Slot::Midday)).unwrap(), midday, "finished stills are not redrawn");
+        assert!(!still(Slot::Night).with_extension("jpg.tmp").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn spawn_skips_when_complete() {
         let d = tmp("spawn");
         std::fs::create_dir_all(&d).unwrap();
         for e in ORDER {
-            std::fs::write(d.join(daynight::file_name(e.wallpaper_id(), Slot::Midday)), b"x").unwrap();
+            for s in Slot::ALL {
+                std::fs::write(d.join(daynight::file_name(e.wallpaper_id(), s)), b"x").unwrap();
+            }
         }
         assert!(spawn_ensure(&d, || {}).is_none());
         assert!(missing(&d).is_empty());
