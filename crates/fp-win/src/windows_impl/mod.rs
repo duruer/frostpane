@@ -250,6 +250,9 @@ impl Shell for Win {
     fn login_set(&self, on: bool) -> bool {
         shell::login_set(on)
     }
+    fn login_repair(&self) {
+        shell::login_repair();
+    }
     fn show_startup_apps(&self) {
         shell::open_url("ms-settings:startupapps");
     }

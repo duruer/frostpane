@@ -1,7 +1,7 @@
 //! Shell-facing services: links, login item, wallpaper, theme, locale, power.
 
 use super::reg;
-use crate::logic;
+use crate::logic::{self, LoginEntry};
 use crate::{PowerStatus, WallpaperScreen};
 use std::path::{Path, PathBuf};
 use windows::Win32::Globalization::*;
@@ -32,9 +32,36 @@ pub fn open_url(url: &str) {
     }
 }
 
-/// Run value exists (any type) and Windows has not disabled it.
+/// The Run value starts this copy and Windows has not disabled it. A value
+/// for another copy counts as off here: turning the switch on takes it over.
 pub fn login_is_on() -> bool {
-    reg::read(HKEY_CURRENT_USER, RUN_KEY, VALUE_NAME).is_some() && !login_blocked()
+    std::env::current_exe().is_ok_and(|exe| login_entry(RUN_KEY, &exe) == Some(LoginEntry::Ours)) && !login_blocked()
+}
+
+/// What the Run value in `run_key` says about `exe`; `None` without a value.
+fn login_entry(run_key: &str, exe: &Path) -> Option<LoginEntry> {
+    let command = reg::read_string(HKEY_CURRENT_USER, run_key, VALUE_NAME)?;
+    // The same file under another spelling (letter case, short names, links).
+    let same = |a: &Path, b: &Path| {
+        a == b || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
+    };
+    Some(logic::login_entry(&command, exe, |p| p.exists(), same))
+}
+
+/// Points a Run value whose exe is gone at this copy (the folder was moved).
+/// A value that starts another existing copy is left alone, and so is the
+/// opt-out in StartupApproved, which Windows keeps under the value's name.
+pub fn login_repair() {
+    if let Ok(exe) = std::env::current_exe() {
+        login_repair_in(RUN_KEY, &exe);
+    }
+}
+
+fn login_repair_in(run_key: &str, exe: &Path) {
+    if login_entry(run_key, exe) == Some(LoginEntry::Stale) {
+        let ok = reg::write_string(HKEY_CURRENT_USER, run_key, VALUE_NAME, &logic::run_command(exe));
+        log::info!("launch at login named a missing file; pointed at this copy: {ok}");
+    }
 }
 
 /// StartupApproved marks the item as disabled.
@@ -375,5 +402,54 @@ pub fn context_menu(label: &str, at: (i32, i32)) -> bool {
         };
         let _ = DestroyMenu(menu);
         chosen
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A key of our own instead of the real Run key; deleted on drop.
+    struct TestKey(String);
+
+    impl Drop for TestKey {
+        fn drop(&mut self) {
+            let k = reg::wide(&self.0);
+            // SAFETY: NUL-terminated path of the key this test made.
+            unsafe {
+                let _ = RegDeleteKeyW(HKEY_CURRENT_USER, PCWSTR(k.as_ptr()));
+            }
+        }
+    }
+
+    #[test]
+    fn a_moved_copy_takes_over_the_run_value() {
+        let key = TestKey(format!("Software\\FrostpaneTest-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("fp-login-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (old, new) = (dir.join("old.exe"), dir.join("new.exe"));
+        std::fs::write(&old, b"old").unwrap();
+        std::fs::write(&new, b"new").unwrap();
+        let read = || reg::read_string(HKEY_CURRENT_USER, &key.0, VALUE_NAME);
+
+        // Never turned on: stays off.
+        login_repair_in(&key.0, &new);
+        assert_eq!((login_entry(&key.0, &new), read()), (None, None));
+        // Another copy that still exists keeps its entry, and is not "on" here.
+        assert!(reg::write_string(HKEY_CURRENT_USER, &key.0, VALUE_NAME, &logic::run_command(&old)));
+        login_repair_in(&key.0, &new);
+        assert_eq!(login_entry(&key.0, &new), Some(LoginEntry::Other));
+        assert_eq!(read(), Some(logic::run_command(&old)));
+        // The old file is gone: the entry moves here.
+        std::fs::remove_file(&old).unwrap();
+        assert_eq!(login_entry(&key.0, &new), Some(LoginEntry::Stale));
+        login_repair_in(&key.0, &new);
+        assert_eq!(login_entry(&key.0, &new), Some(LoginEntry::Ours));
+        assert_eq!(read(), Some(logic::run_command(&new)));
+        // The same file in other letters is this copy.
+        let upper = PathBuf::from(new.to_string_lossy().to_uppercase());
+        assert_eq!(login_entry(&key.0, &upper), Some(LoginEntry::Ours));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

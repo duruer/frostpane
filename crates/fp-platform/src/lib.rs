@@ -249,12 +249,16 @@ pub struct WallpaperScreen {
 pub trait Shell {
     /// Opens `https:` and `ms-settings:` links; everything else is ignored.
     fn open_url(&self, url: &str);
-    /// Run value present and not disabled in Windows.
+    /// The Run value starts this copy and is not disabled in Windows.
     fn login_is_on(&self) -> bool;
     /// Disabled by the user or policy in Windows settings.
     fn login_blocked(&self) -> bool;
     /// Turns launch-at-login on or off. `false` means Windows blocks it.
     fn login_set(&self, on: bool) -> bool;
+    /// Call once at start: a login entry whose program file is gone (the
+    /// portable folder was moved) is pointed at this copy. Never turns
+    /// launch-at-login on, and leaves the entry of another copy alone.
+    fn login_repair(&self) {}
     /// Opens the Windows startup-apps settings page.
     fn show_startup_apps(&self);
     /// The taskbar uses the light theme (tray icon should be dark).

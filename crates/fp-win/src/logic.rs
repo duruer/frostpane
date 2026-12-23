@@ -9,7 +9,7 @@ use fp_core::geom::PixelRect;
 pub use fp_platform::events::{SleepState, SystemEvent};
 use fp_tracker::{HookEvent, WindowInfo};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const WS_EX_TOPMOST: u32 = 0x8;
 pub const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
@@ -101,6 +101,42 @@ pub fn behind_slot(panel: i64, above_host: Option<i64>) -> Option<i64> {
 /// Run-key value data: quoted exe path, a space, `--quiet` (core-app 2.10).
 pub fn run_command(exe: &Path) -> String {
     format!("\"{}\" --quiet", exe.display())
+}
+
+/// The exe a Run value starts: the quoted part, or for an unquoted value
+/// everything up to the first argument.
+pub fn run_target(command: &str) -> Option<PathBuf> {
+    let c = command.trim();
+    let exe = match c.strip_prefix('"') {
+        Some(rest) => rest.split('"').next().unwrap_or_default(),
+        None => c.split(" --").next().unwrap_or_default().trim(),
+    };
+    (!exe.is_empty()).then(|| PathBuf::from(exe))
+}
+
+/// What the Run value says about this copy of Frostpane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoginEntry {
+    /// Windows starts this exe at login.
+    Ours,
+    /// It names a file that is gone: the app's folder was moved or replaced.
+    Stale,
+    /// It starts another copy that still exists.
+    Other,
+}
+
+/// Judges a Run value. `same` compares two paths of existing files.
+pub fn login_entry(
+    command: &str,
+    exe: &Path,
+    exists: impl Fn(&Path) -> bool,
+    same: impl Fn(&Path, &Path) -> bool,
+) -> LoginEntry {
+    match run_target(command) {
+        Some(t) if same(&t, exe) => LoginEntry::Ours,
+        Some(t) if exists(&t) => LoginEntry::Other,
+        _ => LoginEntry::Stale,
+    }
 }
 
 /// StartupApproved check: a non-empty REG_BINARY whose first-byte bit 0 is set
@@ -393,6 +429,22 @@ mod tests {
         // No icons at all: the shell window.
         assert_eq!(icon_host(PROGMAN, |_| false, || vec![APP, PROGMAN]), PROGMAN);
         assert_eq!(behind_slot(PANEL, None), None);
+    }
+
+    #[test]
+    fn run_values_and_copies() {
+        let exe = Path::new("C:\\new\\frostpane.exe");
+        assert_eq!(run_target(&run_command(exe)).as_deref(), Some(exe));
+        assert_eq!(run_target(" C:\\a b\\fp.exe --quiet ").as_deref(), Some(Path::new("C:\\a b\\fp.exe")));
+        assert_eq!(run_target("C:\\fp.exe").as_deref(), Some(Path::new("C:\\fp.exe")));
+        assert_eq!(run_target("\"\" --quiet"), None);
+        assert_eq!(run_target(""), None);
+        let old = run_command(Path::new("C:\\old\\frostpane.exe"));
+        let same = |a: &Path, b: &Path| a == b;
+        assert_eq!(login_entry(&run_command(exe), exe, |_| true, same), LoginEntry::Ours);
+        assert_eq!(login_entry(&old, exe, |_| false, same), LoginEntry::Stale);
+        assert_eq!(login_entry(&old, exe, |_| true, same), LoginEntry::Other);
+        assert_eq!(login_entry("", exe, |_| true, same), LoginEntry::Stale);
     }
 
     #[test]

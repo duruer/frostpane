@@ -141,6 +141,10 @@ fn main() -> eframe::Result {
     };
     // No older copy runs now: drop what an earlier update left behind.
     updater::clean_leftovers();
+    // Test runs with their own data folder leave the user's autostart alone.
+    if std::env::var_os("FROSTPANE_DATA_DIR").is_none() {
+        os.login_repair();
+    }
 
     let dir = data_dir(&*os);
     let mut rng = Lcg64::new(mix_seed(std::process::id().into()));

@@ -306,6 +306,7 @@ mod tests {
         p.open_folder(Path::new("."));
         p.show_startup_apps();
         assert!(!p.login_is_on() && !p.login_blocked() && !p.login_set(true));
+        p.login_repair();
         assert!(!p.taskbar_light());
         assert!(p.tray_icon_promoted());
         assert!(p.tray_icon_spot(PixelRect::new(0, 0, 1, 1)).is_none());
