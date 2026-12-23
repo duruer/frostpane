@@ -1714,6 +1714,10 @@ impl Core {
             CardAction::TrainFetch(p) => self.world.command(Command::TrainFetch(p), now),
             CardAction::TrainDismiss => self.world.command(Command::TrainDismiss, now),
             CardAction::UpdateLater => {
+                // The card is gone, and with it the notice of the restart: a
+                // running download goes on, but waits for the next Install.
+                self.install_asked = false;
+                self.restart_at = None;
                 let at = self.clock.wall().iso_utc();
                 let _ = self.prefs.put(KEY_UPDATE_ASKED, &at);
             }

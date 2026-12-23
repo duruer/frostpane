@@ -846,6 +846,33 @@ fn low_picker_scrolls_to_its_last_button() {
     }
 }
 
+/// Escape closes the update card in every phase and tells the host, which
+/// then drops a restart that was still to come.
+#[test]
+fn escape_on_the_update_card_calls_the_install_off() {
+    for phase in [UpdatePhase::Offer, UpdatePhase::Downloading { done: 1, total: 2 }, UpdatePhase::Restarting] {
+        card_viewports();
+        let l = layout(1080);
+        let cx = CardCtx { lang: Lang::En, layout: &l, sprites: &[], cursor: GVec2::new(9.0, 9.0), tree_origin: None };
+        let mut cards = Cards::new(7);
+        cards.set_update_phase(phase);
+        cards.open_update("9.9.9", "https://example.org/release", &cx, 0.0);
+        let mut h = Harness::builder().with_size(CARD).with_step_dt(DT).with_accessibility_check(false).build_ui_state(
+            |ui, (cards, acts): &mut (Cards, Vec<crate::CardAction>)| {
+                let ctx = ui.ctx().clone();
+                acts.extend(cards.show(&ctx, Lang::En));
+            },
+            (cards, Vec::new()),
+        );
+        h.key_press(egui::Key::Escape);
+        for _ in 0..FRAMES {
+            h.step();
+        }
+        assert_eq!(h.state().1, [crate::CardAction::UpdateLater], "{phase:?}");
+        assert!(!h.state().0.update_open(), "{phase:?}");
+    }
+}
+
 /// The clash detector sees an unsalted two-way pill pair, and the salted
 /// pair (the effects grid shape: sibling `vertical` children) is clean.
 #[test]
