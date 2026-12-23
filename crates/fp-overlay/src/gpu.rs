@@ -135,16 +135,26 @@ pub const DESCRIPTORS: u32 = 4096;
 /// descriptors) commit about 270 MB per device up front; on an integrated GPU
 /// that is ordinary process memory. With these the device costs about 30 MB.
 /// GL adapters start from the downlevel limits (the full defaults fail there).
+/// Textures may be as large as the adapter supports: the default 8192 is
+/// less than one very wide display.
 pub fn device_descriptor(adapter: &wgpu::Adapter) -> wgpu::DeviceDescriptor<'static> {
     let base = match adapter.get_info().backend {
-        wgpu::Backend::Gl => wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits()),
+        wgpu::Backend::Gl => wgpu::Limits::downlevel_webgl2_defaults(),
         _ => wgpu::Limits::default(),
-    };
+    }
+    .using_resolution(adapter.limits());
     wgpu::DeviceDescriptor {
         label: Some("frostpane overlay"),
         memory_hints: wgpu::MemoryHints::MemoryUsage,
         required_limits: wgpu::Limits { max_non_sampler_bindings: DESCRIPTORS, ..base },
         ..Default::default()
+    }
+}
+
+fn fail(broken: &AtomicBool, error: &str) {
+    // Only the first one is logged: a broken device can fail on every call.
+    if !broken.swap(true, Ordering::Relaxed) {
+        log::error!("overlay: GPU error: {error}");
     }
 }
 
@@ -216,12 +226,12 @@ impl Gpu {
             }
         });
         let flag = self.broken.clone();
-        self.device.on_uncaptured_error(Arc::new(move |e: wgpu::Error| {
-            // Only the first one: a broken device can fail on every call.
-            if !flag.swap(true, Ordering::Relaxed) {
-                log::error!("overlay: GPU error: {e}");
-            }
-        }));
+        self.device.on_uncaptured_error(Arc::new(move |e: wgpu::Error| fail(&flag, &e.to_string())));
+    }
+
+    /// Marks the device broken after an error the overlay cannot go on from.
+    pub fn fail(&self, error: &str) {
+        fail(&self.broken, error);
     }
 
     /// The device draws nothing any more; a new one is needed.

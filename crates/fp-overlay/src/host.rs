@@ -35,6 +35,19 @@ struct Present {
     mode: wgpu::PresentMode,
 }
 
+/// Configures a panel's surface. wgpu reports a failure through the device's
+/// error handler; it is caught here so the caller can go on without the panel.
+/// The caller holds the render gate for writing once render threads run.
+fn configure(gpu: &Gpu, target: &Target, swap: (u32, u32), present: Present) -> Result<(), String> {
+    let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+    target.surface.configure(&gpu.device, &surface_config(swap, present));
+    if let Some(e) = pollster::block_on(scope.pop()) {
+        return Err(format!("surface {}x{}: {e}", swap.0, swap.1));
+    }
+    // A lost device and other error kinds pass by the scope.
+    if gpu.broken() { Err("the GPU device failed".into()) } else { Ok(()) }
+}
+
 fn surface_config(size: (u32, u32), p: Present) -> wgpu::SurfaceConfiguration {
     wgpu::SurfaceConfiguration {
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -208,7 +221,9 @@ fn present(
         wgpu::CurrentSurfaceTexture::Outdated => {
             drop(frame);
             let _w = gate.write().unwrap_or_else(PoisonError::into_inner);
-            target.surface.configure(&gpu.device, &surface_config(swap, present));
+            if let Err(e) = configure(gpu, target, swap, present) {
+                gpu.fail(&e);
+            }
             false
         }
         _ => false,
@@ -351,7 +366,10 @@ fn create_above<B: OverlayBackend>(
     let panel = backend.create_panel(instance, s.pixels, swap, s.info.scale)?;
     {
         let _w = gate.write().unwrap_or_else(PoisonError::into_inner);
-        panel.target().surface.configure(&gpu.device, &surface_config(swap, present));
+        if let Err(e) = configure(gpu, &panel.target(), swap, present) {
+            panel.destroy();
+            return Err(e);
+        }
     }
     panel.commit();
     panel.show(s.shown);
@@ -433,7 +451,10 @@ impl<B: OverlayBackend> State<B> {
         let mut ready = false;
         let mut raise = false;
         if behind && draws_above {
-            ready = s.above.is_some() || create_above(backend, *present, instance, gpu, gate, s).is_ok();
+            ready = s.above.is_some()
+                || create_above(backend, *present, instance, gpu, gate, s)
+                    .inspect_err(|e| log::warn!("overlay: no above panel: {e}"))
+                    .is_ok();
         }
         match plan::sit_plan(behind, draws_above, ready) {
             SitPlan::Staged if immediate => {
@@ -623,12 +644,35 @@ impl<B: OverlayBackend> Host<B> {
         // Configure every surface before any render thread starts: configure
         // waits for the shared device to go idle, which fails while another
         // panel's thread keeps submitting (found while scaffolding).
-        for (_, _, p, swap) in &pending {
-            p.target().surface.configure(&gpu.device, &surface_config(*swap, present));
-            p.commit();
+        let max_side = gpu.device.limits().max_texture_dimension_2d;
+        let mut ready = Vec::new();
+        for (info, pixels, mut panel, mut swap) in pending {
+            let made = (|| {
+                let fit = plan::fit_swap(swap, max_side);
+                if fit != swap {
+                    // The panel's stretch depends on the swap chain size.
+                    let smaller = backend.create_panel(&instance, pixels, fit, info.scale)?;
+                    std::mem::replace(&mut panel, smaller).destroy();
+                    swap = fit;
+                }
+                configure(&gpu, &panel.target(), swap, present)
+            })();
+            match made {
+                Ok(()) => {
+                    panel.commit();
+                    ready.push((info, pixels, panel, swap));
+                }
+                Err(e) => {
+                    log::warn!("overlay: monitor {} skipped: {e}", info.id);
+                    panel.destroy();
+                }
+            }
+        }
+        if ready.is_empty() {
+            return Err("no overlay surface could be configured".into());
         }
         let mut screens = Vec::new();
-        for (info, pixels, main, swap) in pending {
+        for (info, pixels, main, swap) in ready {
             let dip = plan::swap_size(info.width, info.height);
             let px_per_pt = if swap == dip { 1.0 } else { swap.0 as f32 / info.width.max(1.0) as f32 };
             let shared = Arc::new(Loop {
@@ -783,5 +827,43 @@ impl<B: OverlayBackend> Drop for Host<B> {
         // Stop the timer first, then tear down on this same thread.
         self.ticker = None;
         self.st().shutdown();
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use fp_win::overlay::WinOverlay;
+
+    /// A monitor far outside every real one.
+    fn monitor(w: i32, h: i32) -> MonitorInfo {
+        let px = PixelRect::new(-30000, -20000, -30000 + w, -20000 + h);
+        MonitorInfo { id: "t".into(), name: "t".into(), pixels: px, work: px, scale: 1.0, primary: true }
+    }
+
+    #[test]
+    fn a_display_wider_than_8192_points_gets_a_panel() {
+        let host = match Host::new(WinOverlay::new(), &[monitor(64, 64)], Config::default()) {
+            Ok(h) => h,
+            Err(e) => return eprintln!("no overlay here, skipped: {e}"),
+        };
+        drop(host);
+        let host = Host::new(WinOverlay::new(), &[monitor(9216, 64)], Config::default()).expect("wide panel");
+        let max = host.st().gpu.device.limits().max_texture_dimension_2d;
+        assert_eq!(host.st().screens[0].shared.swap, plan::fit_swap((9216, 64), max));
+        assert!(!host.broken());
+    }
+
+    #[test]
+    fn a_refused_surface_is_an_error_and_no_panic() {
+        let Ok(host) = Host::new(WinOverlay::new(), &[monitor(64, 64)], Config::default()) else { return };
+        let st = host.st();
+        let _w = st.gate.write().unwrap_or_else(PoisonError::into_inner);
+        let panel = st.backend.create_panel(&st.instance, st.screens[0].pixels, (64, 64), 1.0).expect("panel");
+        let e = configure(&st.gpu, &panel.target(), (40000, 64), st.present).expect_err("too wide");
+        assert!(e.contains("40000x64"), "{e}");
+        assert!(!st.gpu.broken(), "the other panels go on");
+        configure(&st.gpu, &panel.target(), (64, 64), st.present).expect("a usable size");
+        panel.destroy();
     }
 }

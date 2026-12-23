@@ -47,6 +47,12 @@ pub fn swap_size(width_pts: f64, height_pts: f64) -> (u32, u32) {
     (f(width_pts), f(height_pts))
 }
 
+/// `swap` cut to the largest texture side the GPU device allows; the panel
+/// stretches the smaller swap chain over the monitor.
+pub fn fit_swap(swap: (u32, u32), max_side: u32) -> (u32, u32) {
+    (swap.0.min(max_side), swap.1.min(max_side))
+}
+
 /// Cursor in screen-local points (Y up) when it lies inside the monitor's
 /// pixel rect, else `None` (desktop-native 3.8 step 4).
 pub fn cursor_local(pixels: PixelRect, scale: f64, x: i32, y: i32) -> Option<Vec2> {
@@ -350,6 +356,8 @@ mod tests {
         assert_eq!(swap_size(1920.4, 1080.0), (1921, 1080));
         assert_eq!(swap_size(f64::NAN, 0.0), (1, 1));
         assert_eq!(swap_size(1e9, 20000.0), (16384, 16384));
+        assert_eq!(fit_swap((11520, 2160), 16384), (11520, 2160));
+        assert_eq!(fit_swap((11520, 2160), 8192), (8192, 2160));
     }
 
     #[test]
