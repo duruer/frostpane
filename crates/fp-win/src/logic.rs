@@ -79,6 +79,25 @@ pub fn assemble_displays(mut raws: Vec<RawDisplay>, names: &HashMap<String, (Str
     out
 }
 
+/// The window that hosts the desktop icons. Usually the shell window
+/// (Progman) itself; once Explorer has split the desktop (live wallpaper apps,
+/// older Windows) a top-level WorkerW holds them, above the WorkerW that
+/// draws the wallpaper, and Progman lies below both. `tops` lists the
+/// top-level windows and is asked only in that case.
+pub fn icon_host(shell: i64, has_icons: impl Fn(i64) -> bool, tops: impl FnOnce() -> Vec<i64>) -> i64 {
+    if has_icons(shell) {
+        return shell;
+    }
+    tops().into_iter().find(|h| has_icons(*h)).unwrap_or(shell)
+}
+
+/// Behind mode (desktop-native 3.4): the window `panel` is inserted after so
+/// that it lies right above `host`, given the window now above `host`.
+/// `None`: it is there already, or nothing lies above `host`.
+pub fn behind_slot(panel: i64, above_host: Option<i64>) -> Option<i64> {
+    above_host.filter(|a| *a != panel)
+}
+
 /// Run-key value data: quoted exe path, a space, `--quiet` (core-app 2.10).
 pub fn run_command(exe: &Path) -> String {
     format!("\"{}\" --quiet", exe.display())
@@ -341,6 +360,39 @@ mod tests {
         assert!(!startup_blocked(true, &[2, 0]));
         assert!(!startup_blocked(true, &[]));
         assert!(!startup_blocked(false, &[1]));
+    }
+
+    /// Moves `panel` like behind mode does; `z` is the z-order from the top.
+    fn place_behind(z: &mut Vec<i64>, panel: i64, shell: i64, icons: i64) {
+        let host = icon_host(shell, |h| h == icons, || z.clone());
+        let above = z.iter().position(|h| *h == host).and_then(|i| i.checked_sub(1)).map(|i| z[i]);
+        if let Some(after) = behind_slot(panel, above) {
+            z.retain(|h| *h != panel);
+            let i = z.iter().position(|h| *h == after).unwrap();
+            z.insert(i + 1, panel);
+        }
+    }
+
+    #[test]
+    fn behind_mode_sits_right_above_the_desktop_icons() {
+        const PANEL: i64 = 1;
+        const APP: i64 = 2;
+        const ICONS: i64 = 3;
+        const WALLPAPER: i64 = 4;
+        const PROGMAN: i64 = 5;
+        // Progman holds the icons itself.
+        let mut z = vec![PANEL, APP, PROGMAN];
+        place_behind(&mut z, PANEL, PROGMAN, PROGMAN);
+        assert_eq!(z, vec![APP, PANEL, PROGMAN]);
+        // Split desktop: above the icons, so above the wallpaper too.
+        let mut z = vec![PANEL, APP, ICONS, WALLPAPER, PROGMAN];
+        for _ in 0..2 {
+            place_behind(&mut z, PANEL, PROGMAN, ICONS);
+            assert_eq!(z, vec![APP, PANEL, ICONS, WALLPAPER, PROGMAN]);
+        }
+        // No icons at all: the shell window.
+        assert_eq!(icon_host(PROGMAN, |_| false, || vec![APP, PROGMAN]), PROGMAN);
+        assert_eq!(behind_slot(PANEL, None), None);
     }
 
     #[test]

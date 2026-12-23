@@ -28,6 +28,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, PCWSTR, w};
 
+use crate::logic;
 use fp_platform::sprites::{Place, SpriteBackend as Backend, WinId};
 
 /// NOSIZE | NOMOVE | NOACTIVATE | NOOWNERZORDER.
@@ -84,6 +85,35 @@ fn next_above(h: HWND) -> Option<HWND> {
 fn top_window() -> Option<HWND> {
     // SAFETY: plain z-order query.
     unsafe { GetTopWindow(None) }.ok().filter(|w| !w.0.is_null())
+}
+
+unsafe extern "system" fn collect(h: HWND, lp: LPARAM) -> BOOL {
+    // SAFETY: `lp` is the `&mut Vec` passed by `desktop_host`.
+    unsafe { &mut *(lp.0 as *mut Vec<i64>) }.push(h.0 as i64);
+    BOOL(1)
+}
+
+/// The window that hosts the desktop icons ([`logic::icon_host`]); the sprites
+/// and the overlay panels of behind mode sit right above it.
+pub(crate) fn desktop_host() -> Option<HWND> {
+    // SAFETY: shell query only.
+    let shell = unsafe { GetShellWindow() };
+    if shell.0.is_null() {
+        return None;
+    }
+    let has_icons = |h: i64| {
+        // SAFETY: child lookup on a top-level handle.
+        unsafe { FindWindowExW(Some(HWND(h as *mut c_void)), None, w!("SHELLDLL_DefView"), PCWSTR::null()) }.is_ok()
+    };
+    let tops = || {
+        let mut v: Vec<i64> = Vec::new();
+        // SAFETY: `v` outlives the synchronous enumeration.
+        unsafe {
+            let _ = EnumWindows(Some(collect), LPARAM(&mut v as *mut Vec<i64> as isize));
+        }
+        v
+    };
+    Some(HWND(logic::icon_host(shell.0 as i64, has_icons, tops) as *mut c_void))
 }
 
 unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -167,34 +197,6 @@ impl WinBackend {
 
     fn own(&self, h: HWND) -> bool {
         self.wins.contains_key(&(h.0 as isize))
-    }
-
-    fn desktop_host(&self) -> Option<HWND> {
-        // SAFETY: z-order/shell queries only.
-        unsafe {
-            let shell = GetShellWindow();
-            if shell.0.is_null() {
-                return None;
-            }
-            if FindWindowExW(Some(shell), None, w!("SHELLDLL_DefView"), PCWSTR::null()).is_ok() {
-                return Some(shell);
-            }
-            struct Find(Option<HWND>);
-            unsafe extern "system" fn each(h: HWND, lp: LPARAM) -> BOOL {
-                // SAFETY: `lp` is the `&mut Find` passed below.
-                let f = unsafe { &mut *(lp.0 as *mut Find) };
-                // SAFETY: child lookup on a top-level handle.
-                if unsafe { FindWindowExW(Some(h), None, w!("SHELLDLL_DefView"), PCWSTR::null()) }.is_ok() {
-                    f.0 = Some(h);
-                    return BOOL(0);
-                }
-                BOOL(1)
-            }
-            let mut f = Find(None);
-            // The callback stops the walk with FALSE, which EnumWindows reports as an error.
-            let _ = EnumWindows(Some(each), LPARAM(&mut f as *mut Find as isize));
-            Some(f.0.unwrap_or(shell))
-        }
     }
 }
 
@@ -448,7 +450,7 @@ impl Backend for WinBackend {
     }
 
     fn stack_desktop(&mut self, ids: &[WinId]) {
-        let Some(host) = self.desktop_host() else { return };
+        let Some(host) = desktop_host() else { return };
         let cands: Vec<HWND> = ids.iter().map(|i| hwnd(*i)).collect();
         if cands.is_empty() {
             return;

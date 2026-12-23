@@ -177,7 +177,7 @@ impl PanelWindow for PanelWin {
     }
 
     /// `Front`: topmost. `Behind`: drop topmost, then sit right above the
-    /// desktop shell (desktop-native 3.4).
+    /// window with the desktop icons (desktop-native 3.4), like the sprites.
     fn stack(&self, s: Stack) {
         match s {
             Stack::Front => set_pos(self.hwnd, HWND_TOPMOST),
@@ -187,11 +187,11 @@ impl PanelWindow for PanelWin {
                 if ex & WS_EX_TOPMOST.0 != 0 {
                     set_pos(self.hwnd, HWND_NOTOPMOST);
                 }
-                let shell = GetShellWindow();
-                if let Ok(prev) = GetWindow(shell, GW_HWNDPREV)
-                    && prev != self.hwnd
-                {
-                    set_pos(self.hwnd, prev);
+                let above = crate::sprites::desktop_host()
+                    .and_then(|host| GetWindow(host, GW_HWNDPREV).ok())
+                    .map(|h| h.0 as i64);
+                if let Some(after) = crate::logic::behind_slot(self.hwnd.0 as i64, above) {
+                    set_pos(self.hwnd, HWND(after as *mut _));
                 }
             },
         }
