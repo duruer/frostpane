@@ -13,8 +13,8 @@ use fp_platform::update::{self as plat, Blocked, InstallKind, InstallPlan, Updat
 use fp_sources::install::{self, Download, Package, Refused};
 use fp_sources::update::Release;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// Command-line flag of a copy started by an update.
 pub const UPDATED_FLAG: &str = "--updated";
@@ -23,6 +23,11 @@ pub const KEY_UPDATED_TO: &str = "updatedTo";
 
 /// Wait after a failed install before an automatic one is tried again.
 pub const QUIET_RETRY_S: f64 = 4.0 * 3600.0;
+
+/// Tries to remove the previous copy that [`clean_leftovers`] could not, and
+/// the wait before the first one; it doubles, so they span about 50 s.
+const CLEAN_TRIES: u32 = 9;
+pub const CLEAN_FIRST_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// Why an install stopped (the card shows one message per kind).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,6 +139,9 @@ pub struct SelfUpdate {
     tag: Option<String>,
     ready: bool,
     installed: bool,
+    /// A swap began: `aside` is this running copy now, needed for a
+    /// rollback. Held locked while the background clean-up removes a file.
+    swapped: Arc<Mutex<bool>>,
     /// No automatic install before this time.
     quiet_from: f64,
 }
@@ -158,8 +166,41 @@ impl SelfUpdate {
             tag: None,
             ready: false,
             installed: false,
+            swapped: Arc::default(),
             quiet_from: f64::NEG_INFINITY,
         }
+    }
+
+    /// Removes the previous copy in the background when [`clean_leftovers`]
+    /// could not: Windows keeps an exe locked for a moment after its process
+    /// gave up the single-instance lock. Only touches `aside`, never a staged
+    /// copy, and stops for good once a swap begins.
+    pub fn finish_cleanup(&self, first_wait: std::time::Duration) {
+        let Ok(plan) = &self.plan else { return };
+        if std::fs::symlink_metadata(&plan.aside).is_err() {
+            return;
+        }
+        let (aside, swapped) = (plan.aside.clone(), self.swapped.clone());
+        let spawned = std::thread::Builder::new().name("fp-update-clean".into()).spawn(move || {
+            let mut wait = first_wait;
+            for _ in 0..CLEAN_TRIES {
+                std::thread::sleep(wait);
+                wait *= 2;
+                let swapped = swapped.lock().unwrap_or_else(PoisonError::into_inner);
+                if *swapped || plat::remove_any(&aside).is_ok() {
+                    return;
+                }
+            }
+            log::info!("update: {} is still in use; the next start removes it", aside.display());
+        });
+        if let Err(e) = spawned {
+            log::warn!("update: clean-up thread failed: {e}");
+        }
+    }
+
+    /// Ends the background clean-up; waits for a removal under way.
+    fn begin_swap(&self) {
+        *self.swapped.lock().unwrap_or_else(PoisonError::into_inner) = true;
     }
 
     /// Why this copy cannot update itself (`None`: it can).
@@ -277,6 +318,7 @@ impl SelfUpdate {
         if !self.ready || self.installed {
             return Err(Fail::Install);
         }
+        self.begin_swap();
         if let Err(e) = plat::swap(plan) {
             log::warn!("update: swap failed: {e}");
             // Without the staged copy (an antivirus may have taken it) the
@@ -303,6 +345,7 @@ impl SelfUpdate {
         if !self.ready || self.installed {
             return false;
         }
+        self.begin_swap();
         match plat::swap(plan) {
             Ok(()) => {
                 self.installed = true;
@@ -330,7 +373,8 @@ pub fn plan_here() -> Result<InstallPlan, Blocked> {
 }
 
 /// Removes what a previous update left next to the installed copy. Call
-/// with the single-instance lock held.
+/// with the single-instance lock held; [`SelfUpdate::finish_cleanup`] goes on
+/// with a file that was still in use.
 pub fn clean_leftovers() {
     if let Ok(p) = plan_here() {
         plat::clean(&p);
@@ -537,6 +581,45 @@ mod tests {
         assert_eq!(std::fs::read(r.dir.join("app/frostpane.exe")).unwrap(), b"old");
         assert!(r.up.start(&rel));
         assert_eq!(wait(&mut r.up).last(), Some(&Msg::Ready));
+        let _ = std::fs::remove_dir_all(&r.dir);
+    }
+
+    /// Waits until `path` is gone (at most 5 s).
+    fn gone(path: &Path) -> bool {
+        (0..1000).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            !path.exists()
+        })
+    }
+
+    #[test]
+    fn a_locked_previous_copy_is_removed_later() {
+        let mut r = rig("clean", b"payload", false);
+        let (old, new) = (r.dir.join("app/frostpane.exe.old"), r.dir.join("app/frostpane.exe.new"));
+        let ms = std::time::Duration::from_millis;
+        std::fs::write(&old, b"previous").unwrap();
+        // Held open without delete sharing, like the exe of a dying process.
+        #[cfg(windows)]
+        let held = {
+            use std::os::windows::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new().read(true).share_mode(1).open(&old).unwrap()
+        };
+        #[cfg(windows)]
+        assert!(plat::remove_any(&old).is_err());
+        r.up.finish_cleanup(ms(20));
+        // A newer update is staged meanwhile.
+        assert!(r.up.start(&release(true)));
+        assert_eq!(wait(&mut r.up).last(), Some(&Msg::Ready));
+        #[cfg(windows)]
+        drop(held);
+        assert!(gone(&old));
+        assert_eq!(std::fs::read(&new).unwrap(), b"payload", "the staged copy stays");
+        // Once a swap began, the file aside is this copy: it stays too.
+        std::fs::write(&old, b"previous").unwrap();
+        r.up.finish_cleanup(ms(50));
+        r.up.install(&[]).unwrap();
+        std::thread::sleep(ms(300));
+        assert_eq!(std::fs::read(&old).unwrap(), b"old");
         let _ = std::fs::remove_dir_all(&r.dir);
     }
 

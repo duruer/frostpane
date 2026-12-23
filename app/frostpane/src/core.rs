@@ -544,6 +544,7 @@ impl Core {
             Arc::new(fp_net::Downloader::release()),
             &cfg.data_dir,
         );
+        self_update.finish_cleanup(updater::CLEAN_FIRST_WAIT);
         if let Some(b) = self_update.blocked() {
             log::info!("in-app updates unavailable here: {b:?}");
         }
