@@ -75,6 +75,257 @@ const fn c(kind: Kind, text: [&'static str; 9]) -> Change {
     Change { kind, text }
 }
 
+static V1_3_3: [Change; 6] = [
+    c(
+        Kind::Fixed,
+        [
+            "Snowballs no longer land on the wrong monitor.",
+            "雪玉が別のモニターに落ちることがなくなりました。",
+            "Las bolas de nieve ya no caen en el monitor equivocado.",
+            "Schneebälle landen nicht mehr auf dem falschen Monitor.",
+            "Les boules de neige n’atterrissent plus sur le mauvais écran.",
+            "눈덩이가 엉뚱한 모니터에 떨어지지 않아요.",
+            "Снежки больше не падают на чужой монитор.",
+            "Kartopları artık yanlış monitöre düşmüyor.",
+            "Қартоптар енді басқа мониторға түспейді.",
+        ],
+    ),
+    c(
+        Kind::Fixed,
+        [
+            "The decoration picker and the tree card show all their buttons.",
+            "飾りの選択画面とツリーのカードで、すべてのボタンが見えるようになりました。",
+            "El selector de adornos y la tarjeta del árbol muestran todos sus botones.",
+            "Die Deko-Auswahl und die Baumkarte zeigen alle ihre Knöpfe.",
+            "Le choix des décorations et la carte du sapin affichent tous leurs boutons.",
+            "장식 선택 창과 나무 카드에 모든 버튼이 보여요.",
+            "В окне украшений и карточке ёлки видны все кнопки.",
+            "Süs seçici ve ağaç kartı bütün düğmelerini gösteriyor.",
+            "Әшекей таңдау терезесі мен шырша картасында барлық түйме көрінеді.",
+        ],
+    ),
+    c(
+        Kind::Fixed,
+        [
+            "A damaged settings file is kept as a backup instead of being lost.",
+            "壊れた設定ファイルは失われず、バックアップとして残ります。",
+            "Un archivo de ajustes dañado se guarda como copia en lugar de perderse.",
+            "Eine beschädigte Einstellungsdatei bleibt als Sicherung erhalten, statt verloren zu gehen.",
+            "Un fichier de réglages endommagé est conservé en sauvegarde au lieu d’être perdu.",
+            "손상된 설정 파일은 사라지지 않고 백업으로 남아요.",
+            "Повреждённый файл настроек сохраняется как резервная копия, а не теряется.",
+            "Bozulan ayar dosyası kaybolmuyor, yedek olarak saklanıyor.",
+            "Бүлінген баптау файлы жоғалмайды, сақтық көшірме болып қалады.",
+        ],
+    ),
+    c(
+        Kind::Fixed,
+        [
+            "Quitting is quick, and closing the update card no longer leads to a restart.",
+            "すぐに終了し、更新カードを閉じたあとに再起動することもなくなりました。",
+            "La app se cierra enseguida, y cerrar la tarjeta de actualización ya no provoca un reinicio.",
+            "Beenden geht schnell, und nach dem Schließen der Update-Karte startet nichts mehr neu.",
+            "L’app se ferme aussitôt, et fermer la carte de mise à jour ne provoque plus de redémarrage.",
+            "앱이 바로 종료되고, 업데이트 카드를 닫으면 다시 시작되지 않아요.",
+            "Приложение закрывается сразу, а закрытая карточка обновления больше не ведёт к перезапуску.",
+            "Uygulama hemen kapanıyor; güncelleme kartını kapatınca artık yeniden başlamıyor.",
+            "Қолданба бірден жабылады, ал жаңарту картасын жапсаң, қайта іске қосылмайды.",
+        ],
+    ),
+    c(
+        Kind::Fixed,
+        [
+            "On Linux, the weather pauses while the computer sleeps or is locked.",
+            "Linux で、スリープ中や画面ロック中は天気が一時停止します。",
+            "En Linux, el clima se pausa mientras el equipo duerme o está bloqueado.",
+            "Unter Linux pausiert das Wetter, während der Rechner schläft oder gesperrt ist.",
+            "Sous Linux, la météo se met en pause quand l’ordinateur est en veille ou verrouillé.",
+            "Linux에서 컴퓨터가 잠자거나 잠겨 있으면 날씨가 멈춰요.",
+            "В Linux погода приостанавливается, пока компьютер спит или заблокирован.",
+            "Linux’ta bilgisayar uyurken ya da kilitliyken hava duraklıyor.",
+            "Linux жүйесінде компьютер ұйықтағанда не құлыпталғанда ауа райы кідіреді.",
+        ],
+    ),
+    c(
+        Kind::Fixed,
+        [
+            "On macOS, snow and decorations show in front of the desktop icons.",
+            "macOS で、雪と飾りがデスクトップのアイコンの手前に表示されます。",
+            "En macOS, la nieve y los adornos se ven delante de los iconos del escritorio.",
+            "Unter macOS erscheinen Schnee und Deko vor den Schreibtisch-Symbolen.",
+            "Sous macOS, la neige et les décorations s’affichent devant les icônes du bureau.",
+            "macOS에서 눈과 장식이 바탕화면 아이콘 앞에 보여요.",
+            "В macOS снег и украшения видны перед значками рабочего стола.",
+            "macOS’ta kar ve süsler masaüstü simgelerinin önünde görünüyor.",
+            "macOS жүйесінде қар мен әшекейлер жұмыс үстелі белгішелерінің алдында көрінеді.",
+        ],
+    ),
+];
+
+static V1_3_2: [Change; 4] = [
+    c(
+        Kind::Fixed,
+        [
+            "Snowmen stay while the weather is not known yet and when a monitor is unplugged.",
+            "天気がまだ分からないときやモニターを外したときも、雪だるまが残ります。",
+            "Los muñecos de nieve se quedan mientras no se conoce el clima y al desconectar un monitor.",
+            "Schneemänner bleiben, solange das Wetter noch unbekannt ist und wenn ein Monitor abgezogen wird.",
+            "Les bonshommes restent tant que la météo est inconnue et quand un écran est débranché.",
+            "날씨를 아직 모르거나 모니터를 분리해도 눈사람이 남아 있어요.",
+            "Снеговики остаются, пока погода неизвестна и когда монитор отключён.",
+            "Hava henüz bilinmezken ve bir monitör çıkarıldığında kardan adamlar yerinde kalıyor.",
+            "Ауа райы әлі белгісіз болса да, монитор ажыратылса да, аққалалар орнында қалады.",
+        ],
+    ),
+    c(
+        Kind::Fixed,
+        [
+            "Objects stay on their monitor when your monitors use different scales.",
+            "モニターごとに拡大率が違っても、物が元のモニターに留まります。",
+            "Los objetos se quedan en su monitor aunque tus monitores usen escalas distintas.",
+            "Gegenstände bleiben auf ihrem Monitor, auch wenn deine Monitore verschieden skaliert sind.",
+            "Les objets restent sur leur écran même si vos écrans ont des échelles différentes.",
+            "모니터마다 배율이 달라도 물건이 제자리 모니터에 남아 있어요.",
+            "Предметы остаются на своём мониторе, даже если у мониторов разный масштаб.",
+            "Monitörlerin ölçekleri farklı olsa da nesneler kendi monitöründe kalıyor.",
+            "Мониторлардың масштабы әртүрлі болса да, заттар өз мониторында қалады.",
+        ],
+    ),
+    c(
+        Kind::Fixed,
+        [
+            "After a failed forecast, Frostpane tries again within minutes.",
+            "天気予報の取得に失敗しても、数分以内に再試行します。",
+            "Si falla el pronóstico, Frostpane lo intenta de nuevo en unos minutos.",
+            "Schlägt die Wettervorhersage fehl, versucht Frostpane es nach wenigen Minuten erneut.",
+            "Si la météo ne répond pas, Frostpane réessaie en quelques minutes.",
+            "날씨 예보를 받지 못하면 몇 분 안에 다시 시도해요.",
+            "Если прогноз не загрузился, Frostpane повторит попытку через несколько минут.",
+            "Hava tahmini alınamazsa Frostpane birkaç dakika içinde yeniden deniyor.",
+            "Болжам жүктелмесе, Frostpane бірнеше минуттан кейін қайта көреді.",
+        ],
+    ),
+    c(
+        Kind::Fixed,
+        [
+            "Frostpane starts on 32-bit Windows and needs no extra Microsoft files.",
+            "32 ビット版 Windows で起動し、Microsoft の追加ファイルも不要になりました。",
+            "Frostpane arranca en Windows de 32 bits y no necesita archivos extra de Microsoft.",
+            "Frostpane startet unter 32-Bit-Windows und braucht keine zusätzlichen Microsoft-Dateien.",
+            "Frostpane démarre sous Windows 32 bits, sans fichiers Microsoft supplémentaires.",
+            "32비트 Windows에서도 실행되고 추가 Microsoft 파일이 필요 없어요.",
+            "Frostpane запускается в 32-разрядной Windows и не требует дополнительных файлов Microsoft.",
+            "Frostpane 32 bit Windows’ta açılıyor ve ek Microsoft dosyası istemiyor.",
+            "Frostpane 32 биттік Windows жүйесінде іске қосылады және қосымша Microsoft файлдарын қажет етпейді.",
+        ],
+    ),
+];
+
+static V1_3_0: [Change; 1] = [c(
+    Kind::New,
+    [
+        "On macOS, snow settles on desktop widgets and follows the real shape of the Dock.",
+        "macOS で、雪がデスクトップのウィジェットに積もり、Dock の実際の形に沿うようになりました。",
+        "En macOS, la nieve se posa en los widgets del escritorio y sigue la forma real del Dock.",
+        "Unter macOS bleibt Schnee auf Schreibtisch-Widgets liegen und folgt der echten Form des Docks.",
+        "Sous macOS, la neige se pose sur les widgets du bureau et suit la vraie forme du Dock.",
+        "macOS에서 눈이 바탕화면 위젯에 쌓이고 Dock의 실제 모양을 따라가요.",
+        "В macOS снег ложится на виджеты рабочего стола и повторяет настоящую форму Dock.",
+        "macOS’ta kar, masaüstü araç takımlarında birikiyor ve Dock’un gerçek şeklini izliyor.",
+        "macOS жүйесінде қар жұмыс үстелінің виджеттеріне жиналып, Dock тақтасының нақты пішінін қайталайды.",
+    ],
+)];
+
+static V1_2_0: [Change; 3] = [
+    c(
+        Kind::New,
+        [
+            "Frostpane runs on macOS and Linux too.",
+            "macOS と Linux でも動くようになりました。",
+            "Frostpane también funciona en macOS y Linux.",
+            "Frostpane läuft jetzt auch auf macOS und Linux.",
+            "Frostpane fonctionne aussi sur macOS et Linux.",
+            "이제 macOS와 Linux에서도 실행돼요.",
+            "Frostpane теперь работает и в macOS, и в Linux.",
+            "Frostpane artık macOS ve Linux’ta da çalışıyor.",
+            "Frostpane енді macOS пен Linux жүйелерінде де жұмыс істейді.",
+        ],
+    ),
+    c(
+        Kind::New,
+        [
+            "Install updates from inside the app.",
+            "アプリの中から更新をインストールできます。",
+            "Instala las actualizaciones desde la propia app.",
+            "Installiere Updates direkt in der App.",
+            "Installez les mises à jour depuis l’app.",
+            "앱 안에서 바로 업데이트를 설치하세요.",
+            "Устанавливайте обновления прямо из приложения.",
+            "Güncellemeleri uygulamanın içinden yükle.",
+            "Жаңартуларды қолданбаның ішінен орнат.",
+        ],
+    ),
+    c(
+        Kind::New,
+        [
+            "Snowflakes with real shapes that tumble gently, and a new app icon.",
+            "本物の形をした雪の結晶がゆっくり舞います。アプリのアイコンも新しくなりました。",
+            "Copos con formas reales que giran con suavidad y un nuevo icono de la app.",
+            "Schneeflocken mit echten Formen, die sanft taumeln, und ein neues App-Symbol.",
+            "Des flocons aux vraies formes qui tournoient doucement, et une nouvelle icône.",
+            "진짜 모양의 눈송이가 부드럽게 흩날리고, 앱 아이콘도 새로워졌어요.",
+            "Снежинки настоящей формы, которые мягко кружатся, и новый значок приложения.",
+            "Gerçek biçimli, usulca dönen kar taneleri ve yeni bir uygulama simgesi.",
+            "Нақты пішінді, баяу айналатын қар ұшқындары және қолданбаның жаңа белгішесі.",
+        ],
+    ),
+];
+
+static V1_1_4: [Change; 3] = [
+    c(
+        Kind::New,
+        [
+            "Two more languages: Turkish and Kazakh.",
+            "二つの言語を追加：トルコ語とカザフ語。",
+            "Dos idiomas más: turco y kazajo.",
+            "Zwei weitere Sprachen: Türkisch und Kasachisch.",
+            "Deux langues de plus : le turc et le kazakh.",
+            "두 가지 언어 추가: 튀르키예어와 카자흐어.",
+            "Ещё два языка: турецкий и казахский.",
+            "İki dil daha: Türkçe ve Kazakça.",
+            "Тағы екі тіл: түрікше және қазақша.",
+        ],
+    ),
+    c(
+        Kind::Improved,
+        [
+            "Frostpane needs far less graphics memory.",
+            "グラフィックメモリの使用量が大幅に減りました。",
+            "Frostpane usa mucha menos memoria gráfica.",
+            "Frostpane braucht viel weniger Grafikspeicher.",
+            "Frostpane utilise bien moins de mémoire graphique.",
+            "그래픽 메모리를 훨씬 적게 사용해요.",
+            "Frostpane занимает гораздо меньше видеопамяти.",
+            "Frostpane çok daha az grafik belleği kullanıyor.",
+            "Frostpane графикалық жадты әлдеқайда аз пайдаланады.",
+        ],
+    ),
+    c(
+        Kind::Fixed,
+        [
+            "The window keeps its size when you drag it to another monitor.",
+            "ウィンドウを別のモニターへ動かしても、大きさが変わりません。",
+            "La ventana conserva su tamaño al arrastrarla a otro monitor.",
+            "Das Fenster behält seine Größe, wenn du es auf einen anderen Monitor ziehst.",
+            "La fenêtre garde sa taille quand vous la glissez vers un autre écran.",
+            "창을 다른 모니터로 옮겨도 크기가 그대로예요.",
+            "Окно сохраняет размер, когда вы перетаскиваете его на другой монитор.",
+            "Pencereyi başka bir monitöre sürüklediğinde boyutu aynı kalıyor.",
+            "Терезені басқа мониторға сүйресең, өлшемі өзгермейді.",
+        ],
+    ),
+];
+
 static V0_1_0: [Change; 8] = [
     c(
         Kind::New,
@@ -190,7 +441,16 @@ static V0_1_0: [Change; 8] = [
     ),
 ];
 
-static RELEASES: [Release; 1] = [Release { number: "0.1.0", date: "2026-11-17", changes: &V0_1_0 }];
+/// Every release users notice has an entry; small ones share the entry of
+/// the last of them (1.3.1 is in 1.3.2, 1.1.0 to 1.1.3 are in 1.1.4).
+static RELEASES: [Release; 6] = [
+    Release { number: "1.3.3", date: "2026-12-23", changes: &V1_3_3 },
+    Release { number: "1.3.2", date: "2026-12-23", changes: &V1_3_2 },
+    Release { number: "1.3.0", date: "2026-12-04", changes: &V1_3_0 },
+    Release { number: "1.2.0", date: "2026-11-18", changes: &V1_2_0 },
+    Release { number: "1.1.4", date: "2026-11-18", changes: &V1_1_4 },
+    Release { number: "0.1.0", date: "2026-11-17", changes: &V0_1_0 },
+];
 
 /// All releases, newest first.
 pub fn releases() -> &'static [Release] {
@@ -210,13 +470,26 @@ pub fn unseen(seen: Option<&str>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fp_core::version::is_newer;
 
     #[test]
     fn unseen_and_latest() {
-        assert_eq!(latest(), "0.1.0");
+        assert_eq!(latest(), releases()[0].number);
         assert!(unseen(None));
-        assert!(unseen(Some("0.0.1")));
-        assert!(!unseen(Some("0.1.0")));
+        assert!(unseen(Some("0.1.0")));
+        assert!(!unseen(Some(latest())));
+    }
+
+    /// The release job bumps the version by itself and runs no tests, so a
+    /// release without an entry still ships; the next CI run then fails here
+    /// until its entry is written.
+    #[test]
+    fn the_app_version_has_an_entry() {
+        let v = env!("CARGO_PKG_VERSION");
+        assert!(!is_newer(v, latest()), "write the What's new entry for {v} (the newest is {})", latest());
+        for pair in releases().windows(2) {
+            assert!(is_newer(pair[0].number, pair[1].number), "{} is out of order", pair[0].number);
+        }
     }
 
     #[test]
