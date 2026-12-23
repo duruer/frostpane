@@ -553,7 +553,7 @@ fn yeti_hidden_or_lost_screen() {
 
 fn cargo(snowman: bool) -> Cargo {
     if snowman {
-        Cargo { snowman: Some(json!({"radii": [30.0, 20.0, 12.0]})), tree: None }
+        Cargo { snowman: Some(json!({"Radii": [30.0, 20.0, 12.0]})), tree: None }
     } else {
         Cargo { tree: Some(json!({"seed": 4})), snowman: None }
     }
@@ -670,6 +670,25 @@ fn train_snowman_chase_brings_the_yeti() {
 }
 
 #[test]
+fn a_yeti_that_is_away_does_not_chase_the_train() {
+    let mut r = Rig::new(5);
+    r.v.set_away(&[Visitor::Yeti]);
+    r.v.summon_train(0.0);
+    r.until(60.0, |_, ev| has(ev, |e| matches!(e, CharacterEvent::TrainReady { .. })));
+    r.v.train_fetch(Pick::Snowman(2), 1200.0, r.now);
+    let mut yeti_seen = false;
+    r.until(60.0, |r, ev| {
+        if has(ev, |e| matches!(e, CharacterEvent::Loaded { .. })) {
+            r.v.load(cargo(true));
+        }
+        yeti_seen |= r.sprite(Owner::Character, 3).is_some();
+        has(ev, |e| *e == CharacterEvent::Left)
+    });
+    assert_eq!(r.v.train.queue_len(), 1);
+    assert!(!yeti_seen);
+}
+
+#[test]
 fn riding_stacks_real_radii_from_the_carry_point() {
     let mut r = Rig::new(5);
     assert!(r.v.train.riding().is_none(), "no run");
@@ -683,14 +702,14 @@ fn riding_stacks_real_radii_from_the_carry_point() {
         r.v.carry_point().is_some() && r.v.cargo_aboard().is_some()
     });
     let foot = r.v.carry_point().unwrap();
-    r.v.train.test_set_cargo(Some(json!({"radii": [60.0, 45.0, 35.0, 25.0]})));
+    r.v.train.test_set_cargo(Some(json!({"Radii": [60.0, 45.0, 35.0, 25.0]})));
     let parts = r.v.train.riding().unwrap();
     let want = [(foot.y + 60.0, 60.0), (foot.y + 165.0, 45.0), (foot.y + 245.0, 35.0), (foot.y + 305.0, 25.0)];
     assert_eq!(parts.len(), 4);
     for ((c, rad), (y, wr)) in parts.iter().zip(want) {
         assert_eq!((c.x, c.y, *rad), (foot.x, y, wr));
     }
-    for bad in [json!({"radii": []}), json!({"radii": [10.0, -1.0]}), json!({"radii": "x"}), json!({})] {
+    for bad in [json!({"Radii": []}), json!({"Radii": [10.0, -1.0]}), json!({"Radii": "x"}), json!({})] {
         r.v.train.test_set_cargo(Some(bad));
         assert!(r.v.train.riding().is_none());
     }
@@ -787,7 +806,7 @@ fn persistence_round_trip_and_lenient_loading() {
         "lastGift": "2026-11-16",
         "trainLook": "classic",
         "trainQueue": [
-            {"id": 2, "from": "a", "cargo": {"snowman": {"radii": [10]}, "note": "ignored"}},
+            {"id": 2, "from": "a", "cargo": {"snowman": {"Radii": [10]}, "note": "ignored"}},
             {"id": 3},
             {"from": "no id"},
             7
@@ -800,7 +819,7 @@ fn persistence_round_trip_and_lenient_loading() {
     assert!(saved.get("lastSnowmanFight").is_none());
     assert_eq!(saved["lastGift"], json!("2026-11-16"));
     assert_eq!(saved["trainQueue"][1]["id"], json!(3));
-    assert_eq!(saved["trainQueue"][0]["cargo"]["snowman"]["radii"][0], json!(10));
+    assert_eq!(saved["trainQueue"][0]["cargo"]["snowman"]["Radii"][0], json!(10));
     // a delivery queued while the train is running starts soon
     let mut v2 = Visitors::new(1);
     v2.load_json(&saved);

@@ -316,7 +316,7 @@ impl Visitors {
     /// run leaves, the cargo is queued as a delivery (`trainQueue`).
     pub fn load(&mut self, cargo: Cargo) {
         let snowman = cargo.snowman.is_some();
-        if self.train.load(cargo) && snowman && self.yeti.idle() {
+        if self.train.load(cargo) && snowman && self.comes(Visitor::Yeti) && self.yeti.idle() {
             self.yeti.chase();
         }
     }

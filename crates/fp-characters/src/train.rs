@@ -320,7 +320,7 @@ impl Train {
     /// Where a carried snowman rides, for the yeti to chase.
     pub(crate) fn riding(&self) -> Option<Vec<(Vec2, f64)>> {
         let r = self.run.as_ref()?;
-        let radii = r.cargo.as_ref()?.snowman.as_ref()?.get("radii")?.as_array()?;
+        let radii = r.cargo.as_ref()?.snowman.as_ref()?.get("Radii")?.as_array()?;
         let mut y = self.carry_point()?.y;
         let x = self.carry_point()?.x;
         radii

@@ -859,6 +859,38 @@ fn train_round_trip_carries_a_snowman() {
 }
 
 #[test]
+fn the_yeti_chases_the_train_and_the_snowman_still_arrives() {
+    // another snowman stands around, and the screens go from narrow to wide
+    for (width, dock) in [(700.0, false), (1280.0, true), (1920.0, false), (3840.0, true)] {
+        let mut snap = if dock { snap_with_dock() } else { snap_bare() };
+        snap.frame.w = width;
+        let saved = saved_with("standingSnowmen", json!([saved_stack(width * 0.2), saved_stack(width * 0.6)]));
+        let mut r = Rig::with(saved, vec![snap]);
+        r.run(1.0);
+        assert_eq!(r.world.balls.prey().len(), 2);
+        r.world.command(Command::SendTrain, r.now);
+        assert!(r.until(90.0, |r| r.station().is_some()));
+        let pick = r.station().unwrap()[0].0;
+        r.world.command(Command::TrainFetch(pick), r.now);
+        assert!(r.until(60.0, |r| r.world.riders.iter().any(|x| x.boarded)));
+        let yeti = |r: &Rig| r.sprites_of(Owner::Character).iter().any(|s| s.key.id() == 3);
+        let ball = |r: &Rig| r.sprites_of(Owner::Character).iter().any(|s| s.key.id() > 16);
+        assert!(r.until(5.0, yeti), "{width}: the yeti comes");
+        // the narrowest screen loses the snowman before he can throw
+        assert!(r.until(15.0, ball) || width < 1000.0, "{width}: a snowball flies");
+        assert!(r.until(20.0, |r| !yeti(r) && !ball(r)), "{width}: the yeti goes home");
+        // neither snowman was hit, and the one on the train is delivered
+        assert!(r.until(30.0, |r| r.world.riders.is_empty()));
+        assert_eq!(r.world.balls.prey().len(), 1, "{width}");
+        assert_eq!(r.pref("trainQueue").unwrap().as_array().unwrap().len(), 1);
+        assert!(r.until(300.0, |r| r.world.balls.prey().len() == 2), "{width}: delivered");
+        r.run(20.0);
+        assert!(!yeti(&r), "{width}: a delivery is not chased");
+        assert_eq!(r.world.balls.prey().len(), 2);
+    }
+}
+
+#[test]
 fn train_round_trip_carries_a_tree() {
     let mut r = Rig::with(Map::new(), vec![snap_bare()]);
     r.step(DT);
