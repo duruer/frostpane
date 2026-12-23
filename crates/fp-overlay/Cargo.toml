@@ -35,4 +35,4 @@ fp-sky.workspace = true
 tiny-skia.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]
-windows = { workspace = true, features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Direct3D12", "Win32_UI_WindowsAndMessaging"] }

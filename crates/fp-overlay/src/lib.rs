@@ -26,7 +26,7 @@
 //! overlay.update(&poll.screens, poll.interval, poll.to_other_space);
 //! // every 1 s (dock tick), then re-raise the layered object windows:
 //! overlay.keep_on_top();
-//! // after WM_DPICHANGED, a display change or a failed rebuild:
+//! // after WM_DPICHANGED, a display change, a lost GPU or a failed rebuild:
 //! if overlay.needs_rebuild() { overlay.rebuild(&monitors)?; }
 //! ```
 //!
@@ -77,6 +77,7 @@ impl Default for Config {
 
 /// The host's API with the backend type erased.
 trait HostOps {
+    fn broken(&self) -> bool;
     fn panels(&self) -> usize;
     fn frames(&self) -> u64;
     fn infos(&self) -> Vec<PanelInfo>;
@@ -94,6 +95,9 @@ trait HostOps {
 }
 
 impl<B: OverlayBackend> HostOps for host::Host<B> {
+    fn broken(&self) -> bool {
+        host::Host::broken(self)
+    }
     fn panels(&self) -> usize {
         host::Host::panels(self)
     }
@@ -310,11 +314,16 @@ impl OverlayHost {
     }
 
     /// True when the app should call [`OverlayHost::rebuild`] now: once after
-    /// a panel's DPI changed, and once per retry after a failed rebuild (the
-    /// wait between retries grows, see [`plan::Retry`]).
+    /// a panel's DPI changed, and once per retry after a failed rebuild or a
+    /// lost GPU device (the wait between retries grows, see [`plan::Retry`]).
     pub fn needs_rebuild(&self) -> bool {
-        let retry = self.retry.borrow_mut().due(self.now());
-        self.rescaled() || retry
+        let now = self.now();
+        let mut retry = self.retry.borrow_mut();
+        if self.inner.as_ref().is_some_and(|h| h.broken()) {
+            retry.failed(now);
+        }
+        let due = retry.due(now);
+        self.rescaled() || due
     }
 
     /// Runs staged steps that are due. Normally driven by an internal timer.
@@ -339,9 +348,14 @@ mod tests {
     use std::rc::Rc;
 
     /// A host without windows or a GPU.
-    struct Fake;
+    struct Fake {
+        broken: Rc<Cell<bool>>,
+    }
 
     impl HostOps for Fake {
+        fn broken(&self) -> bool {
+            self.broken.get()
+        }
         fn panels(&self) -> usize {
             1
         }
@@ -370,6 +384,8 @@ mod tests {
         host: OverlayHost,
         /// The next builds fail.
         fail: Rc<Cell<bool>>,
+        /// The live device is lost.
+        broken: Rc<Cell<bool>>,
         /// Settings of the latest build.
         built: Rc<RefCell<Config>>,
         monitors: Vec<MonitorInfo>,
@@ -377,19 +393,21 @@ mod tests {
 
     fn rig() -> Rig {
         let (fail, built) = (Rc::new(Cell::new(false)), Rc::new(RefCell::new(Config::default())));
-        let (f, b) = (fail.clone(), built.clone());
+        let broken = Rc::new(Cell::new(false));
+        let (f, b, lost) = (fail.clone(), built.clone(), broken.clone());
         let make: MakeHost = Box::new(move |_: &[MonitorInfo], cfg: Config| {
             if f.get() {
                 return Err("no adapter".into());
             }
             *b.borrow_mut() = cfg;
-            Ok(Box::new(Fake) as Box<dyn HostOps>)
+            lost.set(false);
+            Ok(Box::new(Fake { broken: lost.clone() }) as Box<dyn HostOps>)
         });
         let px = PixelRect::new(0, 0, 640, 360);
         let m = MonitorInfo { id: "m".into(), name: "m".into(), pixels: px, work: px, scale: 1.0, primary: true };
         let monitors = vec![m];
         let host = OverlayHost::with(make, Box::new(|| false), &monitors).expect("host");
-        Rig { host, fail, built, monitors }
+        Rig { host, fail, broken, built, monitors }
     }
 
     #[test]
@@ -423,5 +441,16 @@ mod tests {
         r.fail.set(false);
         r.host.rebuild(&r.monitors).expect("rebuild");
         assert!(!r.host.retry.borrow_mut().due(1e9), "nothing left to retry");
+    }
+
+    #[test]
+    fn a_lost_device_schedules_a_rebuild() {
+        let mut r = rig();
+        assert!(!r.host.needs_rebuild() && !r.host.retry.borrow_mut().due(1e9));
+        r.broken.set(true);
+        assert!(!r.host.needs_rebuild(), "the driver gets a moment first");
+        assert!(r.host.retry.borrow_mut().due(1e9));
+        r.host.rebuild(&r.monitors).expect("rebuild");
+        assert!(!r.host.needs_rebuild() && !r.host.retry.borrow_mut().due(1e9));
     }
 }

@@ -6,6 +6,7 @@
 use crate::plan;
 use fp_core::gpu::{Blend, DrawList, PassKind};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// Swap chain and offscreen format (BGRA, premultiplied alpha).
@@ -120,6 +121,8 @@ pub struct Gpu {
     pipelines: Mutex<HashMap<PassKind, Arc<wgpu::RenderPipeline>>>,
     /// First kind of every family whose pipelines are built or being built.
     warmed: Mutex<Vec<PassKind>>,
+    /// The device was lost or failed ([`Gpu::watch`]).
+    broken: Arc<AtomicBool>,
 }
 
 /// Shader-visible descriptors the overlay device reserves. Each pass slot
@@ -197,7 +200,33 @@ impl Gpu {
             modules: Mutex::new(HashMap::new()),
             pipelines: Mutex::new(HashMap::new()),
             warmed: Mutex::new(Vec::new()),
+            broken: Arc::default(),
         }
+    }
+
+    /// Reports a lost device (driver crash, reset or update) and errors
+    /// nothing else caught through [`Gpu::broken`] and the log. Without this
+    /// wgpu drops every later frame silently after a loss, and panics on
+    /// other errors.
+    pub fn watch(&self) {
+        let flag = self.broken.clone();
+        self.device.set_device_lost_callback(move |reason, message| {
+            if reason != wgpu::DeviceLostReason::Destroyed && !flag.swap(true, Ordering::Relaxed) {
+                log::warn!("overlay: GPU device lost: {message}");
+            }
+        });
+        let flag = self.broken.clone();
+        self.device.on_uncaptured_error(Arc::new(move |e: wgpu::Error| {
+            // Only the first one: a broken device can fail on every call.
+            if !flag.swap(true, Ordering::Relaxed) {
+                log::error!("overlay: GPU error: {e}");
+            }
+        }));
+    }
+
+    /// The device draws nothing any more; a new one is needed.
+    pub fn broken(&self) -> bool {
+        self.broken.load(Ordering::Relaxed)
     }
 
     /// A device without a surface (tests, the dump example).

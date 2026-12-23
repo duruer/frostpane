@@ -233,7 +233,8 @@ fn render_loop<B: OverlayBackend>(sh: Arc<Loop>, gpu: Arc<Gpu>, gate: Arc<RwLock
     while !sh.stop.load(Ordering::Relaxed) {
         {
             let run = lock(&sh.run);
-            if !*run {
+            // A broken device draws nothing; wait for the rebuild.
+            if !*run || gpu.broken() {
                 paused = true;
                 drop(sh.wake.wait_timeout(run, Duration::from_millis(100)).unwrap_or_else(PoisonError::into_inner));
                 continue;
@@ -616,6 +617,7 @@ impl<B: OverlayBackend> Host<B> {
             }
         };
         let gpu = Arc::new(Gpu::new(device, queue));
+        gpu.watch();
         let gate = Arc::new(RwLock::new(()));
 
         // Configure every surface before any render thread starts: configure
@@ -692,6 +694,11 @@ impl<B: OverlayBackend> Host<B> {
 
     pub(crate) fn panels(&self) -> usize {
         self.st().screens.len()
+    }
+
+    /// The GPU device was lost: only a rebuild brings the weather back.
+    pub(crate) fn broken(&self) -> bool {
+        self.st().gpu.broken()
     }
 
     pub(crate) fn infos(&self) -> Vec<PanelInfo> {
