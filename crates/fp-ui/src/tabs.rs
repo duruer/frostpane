@@ -36,6 +36,11 @@ pub fn time_shade(slot: Slot) -> u8 {
     }
 }
 
+/// The night-blue overlay of [`time_shade`].
+pub(crate) fn shade_color(alpha: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(8, 14, 40, alpha)
+}
+
 /// Icon of a how-to guide row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GuideIcon {
@@ -242,18 +247,21 @@ impl Shell {
         w: f32,
         h: f32,
     ) -> Option<egui::TextureHandle> {
-        let path = self.host.wallpapers_dir.join(file);
-        let side = (w.max(h) * ctx.pixels_per_point()).ceil() as u32;
-        if let Some(dec) = self.host.decoder.clone() {
-            let key = format!("wall:{file}:{side}");
-            if let Some(t) = self.tex.get(ctx, &key, || {
-                let (pw, ph, bytes) = dec(&path, side)?;
-                art::rgba_image(pw, ph, &bytes)
-            }) {
-                return Some(t);
-            }
+        if let Some(t) = self.file_picture(ctx, file, w, h) {
+            return Some(t);
         }
         self.tex.pixmap(ctx, &format!("tile:{effect:?}:{w:.0}"), |sc| art::tile_art(effect, w, h, sc))
+    }
+
+    /// The decoded picture file, if there is one the host can read.
+    fn file_picture(&mut self, ctx: &egui::Context, file: &str, w: f32, h: f32) -> Option<egui::TextureHandle> {
+        let path = self.host.wallpapers_dir.join(file);
+        let side = (w.max(h) * ctx.pixels_per_point()).ceil() as u32;
+        let dec = self.host.decoder.clone()?;
+        self.tex.get(ctx, &format!("wall:{file}:{side}"), || {
+            let (pw, ph, bytes) = dec(&path, side)?;
+            art::rgba_image(pw, ph, &bytes)
+        })
     }
 
     pub(crate) fn wallpapers_tab(&mut self, ui: &mut Ui, _w: &Weathers) {
@@ -489,7 +497,9 @@ impl Shell {
                                     let ringed = self.picked.0.as_deref()
                                         == Some(&wallpapers::still_id(paper.id, *slot))
                                         || (on && *slot == current);
-                                    let shade = time_shade(*slot);
+                                    // A still from its file already has the light of its time.
+                                    let still = self.file_picture(ctx, &file, cw, h).is_some();
+                                    let shade = if still { 0 } else { time_shade(*slot) };
                                     let is_now = *slot == current;
                                     let resp = widgets::tile(ui, &tk, cw, 2.0, ringed, |ui, rect| {
                                         if let Some(t) = &tex {
@@ -498,11 +508,7 @@ impl Shell {
                                                 .paint_at(ui, rect);
                                         }
                                         if shade > 0 {
-                                            ui.painter().rect_filled(
-                                                rect,
-                                                12.0,
-                                                Color32::from_rgba_unmultiplied(8, 14, 40, shade),
-                                            );
+                                            ui.painter().rect_filled(rect, 12.0, shade_color(shade));
                                         }
                                         if is_now {
                                             let now = self.t(fp_text::Key::NowBadge);

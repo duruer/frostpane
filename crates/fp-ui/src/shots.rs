@@ -873,6 +873,29 @@ fn escape_on_the_update_card_calls_the_install_off() {
     }
 }
 
+/// The time card darkens its own art for the evening, never a still that was
+/// read from its file: that one is dark already.
+#[test]
+fn time_card_shades_only_missing_stills() {
+    let shaded = |decode: bool| {
+        let mut scene = scenes().into_iter().find(|s| s.file() == "wallpapers-time-card").expect("scene");
+        scene.make = Rc::new(move |l| {
+            let mut w = home_world(l, Tab::Wallpapers, |_, _| {});
+            if let (Some(sh), true) = (&mut w.shell, decode) {
+                let decoder =
+                    Some(Arc::new(|_: &std::path::Path, _: u32| Some((1u32, 1u32, vec![9u8, 9, 9, 255]))) as _);
+                sh.set_host(HostInfo { decoder, ..host(true) });
+            }
+            w
+        });
+        let (h, _) = run(&scene, Lang::En, 1.0, false);
+        let night = crate::tabs::shade_color(crate::tabs::time_shade(fp_sources::daynight::Slot::Night));
+        h.output().shapes.iter().any(|c| matches!(&c.shape, Shape::Rect(r) if r.fill == night))
+    };
+    assert!(shaded(false), "own art is shaded");
+    assert!(!shaded(true), "a real still is not");
+}
+
 /// The clash detector sees an unsalted two-way pill pair, and the salted
 /// pair (the effects grid shape: sibling `vertical` children) is clean.
 #[test]
