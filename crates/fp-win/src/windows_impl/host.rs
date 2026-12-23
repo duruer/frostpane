@@ -128,8 +128,8 @@ impl Drop for Driver {
     }
 }
 
-/// Session lock, suspend/resume, display-off, display-change and theme
-/// notifications. Callback gets the event and, when the combined "asleep"
+/// Session lock, suspend/resume, display-off, display-change, work-area and
+/// theme notifications. Callback gets the event and, when the combined "asleep"
 /// state changed, the new value.
 pub struct SystemWatcher {
     host: HostWindow,
@@ -157,6 +157,8 @@ impl SystemWatcher {
                     }
                     WM_POWERBROADCAST => logic::power_mode_event(wp.0),
                     WM_DISPLAYCHANGE => Some(SystemEvent::DisplaysChanged),
+                    // The taskbar moved, was resized or started to hide itself.
+                    WM_SETTINGCHANGE if wp.0 == SPI_SETWORKAREA.0 as usize => Some(SystemEvent::WorkAreaChanged),
                     WM_SETTINGCHANGE => {
                         // SAFETY: lParam is NUL-terminated text or 0 for this message.
                         let theme = lp.0 != 0
@@ -329,6 +331,7 @@ mod tests {
         let other_setting: Vec<u16> = "Policy\0".encode_utf16().collect();
         send(WM_SETTINGCHANGE, 0, other_setting.as_ptr() as isize);
         send(WM_SETTINGCHANGE, 0, 0);
+        send(WM_SETTINGCHANGE, SPI_SETWORKAREA.0 as usize, 0);
         send(WM_DISPLAYCHANGE, 32, 0);
         let got: Vec<_> = seen.borrow().iter().copied().filter(|(e, _)| *e != SystemEvent::PowerChanged).collect();
         assert_eq!(
@@ -341,6 +344,7 @@ mod tests {
                 (SystemEvent::DisplayOff, Some(true)),
                 (SystemEvent::DisplayOn, Some(false)),
                 (SystemEvent::ThemeChanged, None),
+                (SystemEvent::WorkAreaChanged, None),
                 (SystemEvent::DisplaysChanged, None),
             ]
         );

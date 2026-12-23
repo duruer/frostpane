@@ -12,6 +12,9 @@ pub enum SystemEvent {
     DisplayOn,
     /// WM_DISPLAYCHANGE: rebuild overlays.
     DisplaysChanged,
+    /// Only the space next to taskbars may have changed (SPI_SETWORKAREA):
+    /// read the monitors again, keep the overlay panels.
+    WorkAreaChanged,
     /// Theme or accent setting changed: repaint the tray icon.
     ThemeChanged,
     /// AC/battery status changed (PBT_APMPOWERSTATUSCHANGE): re-read
@@ -42,7 +45,10 @@ impl SleepState {
             SystemEvent::Resume => self.suspended = false,
             SystemEvent::DisplayOff => self.display_off = true,
             SystemEvent::DisplayOn => self.display_off = false,
-            SystemEvent::DisplaysChanged | SystemEvent::ThemeChanged | SystemEvent::PowerChanged => {}
+            SystemEvent::DisplaysChanged
+            | SystemEvent::WorkAreaChanged
+            | SystemEvent::ThemeChanged
+            | SystemEvent::PowerChanged => {}
         }
         let after = self.asleep();
         (before != after).then_some(after)
@@ -64,6 +70,7 @@ mod tests {
         assert!(s.asleep());
         assert_eq!(s.apply(SystemEvent::DisplayOn), Some(false));
         assert_eq!(s.apply(SystemEvent::DisplaysChanged), None);
+        assert_eq!(s.apply(SystemEvent::WorkAreaChanged), None);
         assert_eq!(s.apply(SystemEvent::ThemeChanged), None);
         assert_eq!(s.apply(SystemEvent::PowerChanged), None);
         assert!(!s.asleep());

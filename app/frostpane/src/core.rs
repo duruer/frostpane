@@ -159,6 +159,8 @@ pub struct Core {
     reduce_motion: bool,
     /// A rebuild is queued; runs once per tick (desktop-native 3.6 debounce).
     rebuild_pending: bool,
+    /// A work-area event came in: read the monitors again.
+    work_pending: bool,
     saving: bool,
     corner: f64,
     force_poll: bool,
@@ -414,6 +416,7 @@ struct SystemActions {
     wake: bool,
     resume: bool,
     rebuild: bool,
+    work: bool,
     theme: bool,
     power: bool,
 }
@@ -430,6 +433,7 @@ fn system_actions(sleep: &mut SleepState, e: SystemEvent) -> SystemActions {
     match e {
         SystemEvent::Resume => a.resume = true,
         SystemEvent::DisplaysChanged => a.rebuild = true,
+        SystemEvent::WorkAreaChanged => a.work = true,
         SystemEvent::ThemeChanged => a.theme = true,
         SystemEvent::PowerChanged => a.power = true,
         _ => {}
@@ -585,6 +589,7 @@ impl Core {
             pushed: Pushed::default(),
             reduce_motion: platform.reduced_motion(),
             rebuild_pending: false,
+            work_pending: false,
             saving: power.saving,
             corner: platform.window_corner(),
             force_poll: true,
@@ -724,7 +729,11 @@ impl Core {
         }
         let rescaled = self.overlay.as_ref().is_some_and(OverlayHost::needs_rebuild);
         if take_rebuild(&mut self.rebuild_pending, rescaled) {
-            self.rebuild_displays(rescaled);
+            self.work_pending = false;
+            self.rebuild_displays(rescaled, self.platform.rebuild_unchanged_displays());
+        } else if std::mem::take(&mut self.work_pending) {
+            // Several of these can follow one change: unchanged keeps the panels.
+            self.rebuild_displays(false, false);
         }
         if !self.sleep.asleep() {
             self.shelves.step(now, self.platform.shelves_reader());
@@ -782,6 +791,9 @@ impl Core {
             if a.rebuild {
                 self.rebuild_pending = true;
             }
+            if a.work {
+                self.work_pending = true;
+            }
             if a.theme {
                 self.read_taskbar_theme();
             }
@@ -807,12 +819,13 @@ impl Core {
         self.push_overlay();
     }
 
-    fn rebuild_displays(&mut self, rescaled: bool) {
+    /// Reads the monitors again. The panels are rebuilt when they depend on
+    /// what changed, and with `rebuild_unchanged` also when nothing did.
+    fn rebuild_displays(&mut self, rescaled: bool, rebuild_unchanged: bool) {
         let had_none = self.monitors.is_empty();
         let monitors = self.platform.monitors();
-        let keep_panels = !rescaled
-            && self.overlay.is_some()
-            && keeps_panels(&self.monitors, &monitors, self.platform.rebuild_unchanged_displays());
+        let keep_panels =
+            !rescaled && self.overlay.is_some() && keeps_panels(&self.monitors, &monitors, rebuild_unchanged);
         self.monitors = monitors;
         self.layout = Layout::new(self.monitors.clone());
         if !keep_panels {
@@ -2676,6 +2689,8 @@ mod tests {
     fn other_events_map_to_their_actions() {
         let mut s = SleepState::default();
         assert!(system_actions(&mut s, SystemEvent::DisplaysChanged).rebuild);
+        let a = system_actions(&mut s, SystemEvent::WorkAreaChanged);
+        assert!(a.work && !a.rebuild, "the panels stay");
         assert!(system_actions(&mut s, SystemEvent::ThemeChanged).theme);
         assert!(system_actions(&mut s, SystemEvent::PowerChanged).power);
     }
