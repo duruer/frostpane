@@ -1635,10 +1635,10 @@ impl Core {
                 Changes::NONE
             }
             UiAction::SetCity(city) => {
-                w.settings.city = city;
+                let c = w.set_city(city);
                 let nowc = self.clock.now();
                 self.sources.refresh_forecast(&self.weathers.settings, nowc);
-                Changes::OTHER
+                c
             }
             UiAction::ShowUpdate => {
                 if let Some(r) = self.release.clone() {

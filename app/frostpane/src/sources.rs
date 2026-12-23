@@ -107,8 +107,10 @@ impl Sources {
         self.season_timer.run(s.match_season, now);
     }
 
-    /// Check again right now (a new city was chosen).
+    /// Check again right now (a new city was chosen). A forecast still on its
+    /// way is for the old city and no longer counts.
     pub fn refresh_forecast(&mut self, s: &Settings, now: f64) {
+        self.pending.retain(|_, j| *j != Job::Forecast);
         self.retry_wait = RETRY_FIRST_S;
         self.match_timer.run(s.match_weather, now);
     }
@@ -336,6 +338,20 @@ mod tests {
             ev,
             vec![Event::Outside(Outside { weather: Some(EffectKind::Snow), heavy: true, lightning: false })]
         );
+    }
+
+    #[test]
+    fn a_forecast_for_the_old_city_is_dropped() {
+        let mut s = sources();
+        assert!(s.request_forecast(&city()));
+        s.refresh_forecast(&Settings { match_weather: true, ..Settings::default() }, 0.0);
+        // Requests run in order: the search is answered after the forecast.
+        assert!(s.search("Oslo", "en"));
+        let ev = s.wait_events(1, || (1, false));
+        assert!(matches!(ev[..], [Event::Cities { .. }]), "{ev:?}");
+        // The new city's own forecast counts.
+        assert!(s.request_forecast(&city()));
+        assert!(matches!(s.wait_events(1, || (1, false))[..], [Event::Outside(_)]));
     }
 
     #[test]

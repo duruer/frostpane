@@ -434,10 +434,7 @@ impl Weathers {
             self.apply_random(false);
             self.apply_season(false);
         } else {
-            self.outside_heavy = false;
-            self.outside_lightning = false;
-            self.outside_known = false;
-            self.outside = None;
+            self.forget_outside();
         }
     }
 
@@ -526,6 +523,25 @@ impl Weathers {
                 me.outside_known = true;
             }
         })
+    }
+
+    /// Choose the city, or clear it. Without a city no forecast will come, so
+    /// the last one goes and the weather is unknown again.
+    pub fn set_city(&mut self, city: Option<City>) -> Changes {
+        let changes = self.edit(|me| {
+            if city.is_none() {
+                me.forget_outside();
+            }
+            me.settings.city = city;
+        });
+        changes | Changes::OTHER
+    }
+
+    fn forget_outside(&mut self) {
+        self.outside = None;
+        self.outside_heavy = false;
+        self.outside_lightning = false;
+        self.outside_known = false;
     }
 
     /// Ignored unless random mode is on.
@@ -833,6 +849,36 @@ mod tests {
             pick(&mut w, true);
             assert!(!w.weather_pending() && !w.outside_known);
         }
+    }
+
+    #[test]
+    fn clearing_the_city_forgets_its_weather() {
+        let city = |name: &str| {
+            Some(City {
+                name: name.into(),
+                admin: String::new(),
+                country: String::new(),
+                latitude: 1.0,
+                longitude: 2.0,
+            })
+        };
+        let mut w = Weathers::new(Settings { match_weather: true, city: city("Oslo"), ..Settings::default() }, false);
+        w.set_outside(Outside { weather: Some(EffectKind::Snow), heavy: true, lightning: true });
+        // Another city: its forecast is on the way, the weather stays until then.
+        let c = w.set_city(city("Rome"));
+        assert!(c.needs_save() && !c.any(Changes::SHOWN_WEATHER));
+        assert_eq!(w.shown_weather(), Some(EffectKind::Snow));
+        let c = w.set_city(None);
+        assert!(c.needs_save());
+        assert!(c.contains(Changes::SHOWN_WEATHER | Changes::SNOW_STRENGTH | Changes::LIGHTNING_SHOWN));
+        assert_eq!((w.shown_weather(), w.settings.city.as_ref()), (None, None));
+        assert!(w.settings.match_weather, "the mode stays on");
+        assert!(w.weather_pending(), "unknown, not clear: snowmen are kept");
+        // A weather picked by hand does not depend on the city.
+        w.set_weather(Some(EffectKind::Rain));
+        w.set_city(city("Oslo"));
+        assert!(!w.set_city(None).any(Changes::SHOWN_WEATHER));
+        assert!(!w.weather_pending());
     }
 
     #[test]
