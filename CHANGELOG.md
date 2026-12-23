@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.3.2](https://github.com/duruer/frostpane/compare/v1.3.1...v1.3.2) (2026-12-23)
+
+
+### Bug Fixes
+
+* hold objects back at monitor corners too ([2390f44](https://github.com/duruer/frostpane/commit/2390f4485c6e2183fa4a650d36aa9fc95b04be0f))
+* keep monitor positions that never overlapped ([e29c365](https://github.com/duruer/frostpane/commit/e29c365720e1e3c081733bba6e4ec04346037260))
+* keep monitors with different scales apart in global points ([f77496a](https://github.com/duruer/frostpane/commit/f77496a01cce4c03694e985de724908320a94fe4))
+* retry a failed forecast within minutes instead of 3 hours ([247f232](https://github.com/duruer/frostpane/commit/247f2320a56500019b0f75041d1038afdfd35b92))
+* wait before retrying a failed automatic update ([f20c1c3](https://github.com/duruer/frostpane/commit/f20c1c37fe9221833bea7e2f99ed9bd0f1064ec1))
+* **wayland:** redraw the overlay on sway 1.9 and wlroots 0.17 ([5fbd25b](https://github.com/duruer/frostpane/commit/5fbd25b30e32a39951f5203f6c0606adc2e2c01d))
+
 ## [1.3.1](https://github.com/duruer/frostpane/compare/v1.3.0...v1.3.1) (2026-12-22)
 
 
