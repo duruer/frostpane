@@ -272,13 +272,13 @@ impl Layout {
     /// The reverse of [`Self::seen_from`]: `q` is counted from the monitor of
     /// `anchor` and may be past its edges. Returns the point of the same pixel
     /// on the monitor that shows it. When none does, `q` itself, held back at
-    /// the edge if it would be a point of some other monitor.
+    /// the edge if it would count as a point of some other monitor.
     pub fn resolve(&self, anchor: Vec2, q: Vec2) -> Vec2 {
         let Some(home) = self.at_point(anchor).filter(|_| !self.uniform()) else { return q };
         let (x, y) = home.to_pixels(q);
         match self.screens.iter().find(|s| s.info.pixels.contains(x, y)) {
             Some(s) if !std::ptr::eq(s, home) => self.own_point(s, x, y),
-            None if self.screens.iter().any(|s| !std::ptr::eq(s, home) && s.points.contains(q)) => {
+            None if self.at_point(q).is_some_and(|s| !std::ptr::eq(s, home)) => {
                 let f = home.points.inset(1e-3, 1e-3);
                 Vec2::new(q.x.max(f.min_x()).min(f.max_x()), q.y.max(f.min_y()).min(f.max_y()))
             }
@@ -500,9 +500,16 @@ mod tests {
         let q = l.resolve(from, past);
         assert_eq!(l.at_point(q).unwrap().scale(), 2.0, "{q:?}");
         assert!((q.x - 1921.0).abs() < 0.01 && q.y == from.y, "{q:?}");
+        // Past a corner it is only nearer to the other monitor: held back too.
+        let l = arranged(&[(0, 0, 2880, 1800, 1.75), (-5, -1440, 2560, 1440, 1.0)]);
+        let main = l.primary().unwrap().points;
+        let from = Vec2::new(1400.0, main.max_y() - 8.0);
+        let q = l.resolve(from, Vec2::new(-20.0, main.max_y() - 2.0));
+        assert_eq!(l.at_point(q).unwrap().scale(), 1.75, "{q:?}");
         // Far from every other monitor it may leave the screen.
-        let up = Vec2::new(from.x, 5000.0);
-        assert_eq!(l.resolve(from, up), up);
+        let from = Vec2::new(100.0, 100.0);
+        let down = Vec2::new(from.x, -5000.0);
+        assert_eq!(l.resolve(from, down), down);
     }
 
     #[test]
