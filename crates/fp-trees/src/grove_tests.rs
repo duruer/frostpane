@@ -1121,6 +1121,27 @@ fn a_dragged_tree_follows_the_cursor_to_the_other_monitor() {
 }
 
 #[test]
+fn a_tree_pulled_to_the_bottom_edge_stays_on_its_monitor() {
+    let at =
+        |y: f64| ScreenSnap { frame: Frame::new(0.0, y, 1000.0, 700.0), shown: true, ground: true, surfaces: vec![] };
+    for snaps in [vec![at(0.0), at(700.0)], vec![at(700.0), at(0.0)]] {
+        for grab in [5.0, 30.0, 80.0] {
+            let mut rig = Rig::new(100, vec![]);
+            rig.snaps = snaps.clone();
+            let id = rig.tree(3);
+            rig.t_mut(id).foot = Vec2::new(400.0, 760.0);
+            rig.press(id, Vec2::new(400.0, 760.0 + grab));
+            for y in (701..760).rev() {
+                rig.drag(Vec2::new(400.0, f64::from(y)));
+            }
+            rig.release();
+            rig.run(3.0, false);
+            assert_eq!(rig.t(id).support.unwrap().origin, Vec2::new(0.0, 700.0), "{grab}");
+        }
+    }
+}
+
+#[test]
 fn trees_saved_at_the_old_place_of_a_monitor_come_back() {
     let l = two_scales();
     let mut rig = Rig::new(100, vec![]);

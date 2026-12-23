@@ -1121,7 +1121,9 @@ fn take_vanish_board_and_stand() {
     s.balls.vanish(999);
     s.balls.drag = Some(Drag { id, grab: Vec2::ZERO });
     s.balls.pressed = Some((id, Vec2::ZERO));
+    s.balls.force_save = false;
     s.balls.vanish(id);
+    assert!(s.balls.force_save, "saved at once");
     assert_eq!(s.balls.count(), 0);
     assert!(!s.balls.dragging() && s.balls.pressed.is_none());
     for k in 0..29 {
@@ -1820,6 +1822,45 @@ fn a_ball_that_leaves_beside_a_higher_monitor_does_not_climb_onto_it() {
     let mut s = Sim::screens(&[frame_at(0.0, 0.0), frame_at(1000.0, 400.0)]);
     assert_eq!(s.lands(980.0, 100.0, Vec2::new(300.0, 0.0)), None, "gone like past any other edge");
     assert_eq!(s.lands(980.0, 550.0, Vec2::new(300.0, 0.0)), Some(ground_key(1000.0, 400.0)));
+}
+
+/// Drags a snowman standing at `x` down to the bottom edge of the screen at
+/// `(0, base)`, held `grab` above its middle, and lets go. Returns how many of
+/// its balls are left and how many of them rest on that screen.
+fn pulled_down(snaps: &[ScreenSnap], base: f64, x: f64, grab: f64) -> (usize, usize) {
+    let mut s = Sim::screens(snaps);
+    let ids = stack(&mut s.balls, x, base + GROUND_HEIGHT - 1.0, ground_key(0.0, base), &[26.0, 18.0, 12.0]);
+    s.step(5);
+    let c = s.ball(ids[0]).c;
+    s.ptr = ptr(x, c.y + grab, true, Some(ids[0]));
+    s.step(1);
+    let mut y = c.y + grab;
+    while y > base + 1.0 {
+        y = (y - 2.0).max(base + 1.0);
+        s.ptr = ptr(x, y, true, None);
+        s.step(1);
+    }
+    s.step(30);
+    s.ptr = ptr(x, y, false, None);
+    s.step(240);
+    let on = s.balls.list.iter().filter(|b| (b.c.y - base) > 0.0 && b.c.y - base < 150.0 && b.support != Support::Air);
+    (s.balls.count(), on.count())
+}
+
+#[test]
+fn a_snowman_pulled_to_the_bottom_edge_stays_on_its_monitor() {
+    for grab in [0.0, 10.0, 20.0] {
+        for snaps in towers() {
+            assert_eq!(pulled_down(&snaps, 700.0, 400.0, grab), (3, 3), "above another monitor, {grab}");
+        }
+        // Next to a neighbour, level with it or placed lower.
+        for beside in [0.0, -300.0] {
+            for x in [975.0, 985.0, 998.0] {
+                let snaps = [frame_at(0.0, 0.0), frame_at(1000.0, beside)];
+                assert_eq!(pulled_down(&snaps, 0.0, x, grab), (3, 3), "at {x} beside {beside}, {grab}");
+            }
+        }
+    }
 }
 
 #[test]

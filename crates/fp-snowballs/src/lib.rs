@@ -718,7 +718,15 @@ impl Balls {
         }
         let Some(drag) = self.drag.take() else { return };
         let Some(i) = self.idx(drag.id) else { return };
-        self.put_stack(i, self.layout.resolve(self.drag_at, self.list[i].c));
+        let (c, r) = (self.list[i].c, self.list[i].r);
+        // Pulled below the floor of the monitor the cursor is on: it stays on
+        // that floor. Its middle may already be over a monitor below, or
+        // beside another one.
+        let low = self.screens.iter().find(|s| s.frame.contains(self.drag_at)).and_then(|s| {
+            let y = s.frame.min_y() + GROUND_HEIGHT - 1.0 + r;
+            (c.x >= s.frame.min_x() && c.x <= s.frame.max_x() && c.y < y).then_some(Vec2::new(c.x, y))
+        });
+        self.put_stack(i, low.unwrap_or_else(|| self.layout.resolve(self.drag_at, c)));
         let speed = self.list[i].v.len();
         if speed > THROW_MAX {
             self.list[i].v = self.list[i].v * (THROW_MAX / speed);
@@ -1428,6 +1436,8 @@ impl Balls {
         if let Some(i) = self.idx(bottom) {
             let ids: Vec<u64> = self.stack(i).iter().map(|&k| self.list[k].id).collect();
             self.remove(&ids);
+            // It is in the train queue now: a kill must not leave it in both.
+            self.force_save = true;
         }
     }
 

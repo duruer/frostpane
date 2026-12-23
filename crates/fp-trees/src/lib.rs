@@ -696,7 +696,14 @@ impl Grove {
             let held = t.held.take();
             if t.lifted {
                 t.lifted = false;
-                t.foot = held.map_or(t.foot, |h| self.layout.resolve(h.at, t.foot));
+                if let Some(h) = held {
+                    // Pulled below the ground of the monitor the cursor is on:
+                    // it stays there, also with another monitor below.
+                    let ground = self.shelves.iter().find(|s| s.ground && s.screen.contains(h.at));
+                    let low = ground.filter(|s| s.spans(t.foot.x) && t.foot.y < s.top - 1.0);
+                    t.foot =
+                        low.map_or_else(|| self.layout.resolve(h.at, t.foot), |s| Vec2::new(t.foot.x, s.top - 1.0));
+                }
                 t.vel = Vec2::new(t.vel.x * 0.2, t.vel.y.min(0.0) * 0.3);
             } else if self.card == Some(id) {
                 self.card = None;
