@@ -42,6 +42,14 @@ fn floor(screen: &StageScreen, x: f64) -> f64 {
     }
 }
 
+/// The screen a gift with its middle at `p` belongs to: the one it is on,
+/// else the nearest one. Never one picked by x alone, that may be a monitor
+/// above or below it.
+fn own(list: &[StageScreen], p: Vec2) -> Option<&StageScreen> {
+    let near = || list.iter().min_by(|a, b| a.frame.dist_sq(p).total_cmp(&b.frame.dist_sq(p)));
+    list.iter().find(|s| s.frame.contains(p)).or_else(near)
+}
+
 impl GiftBox {
     /// A gift falling from `at` (bottom centre).
     pub fn new(at: Vec2) -> Self {
@@ -63,19 +71,18 @@ impl GiftBox {
         Vec2::new(self.x, self.bottom)
     }
 
+    fn middle(&self) -> Vec2 {
+        Vec2::new(self.x, self.bottom + SIZE / 2.0)
+    }
+
     /// Returns the open point when the gift was clicked open.
     pub(crate) fn step(&mut self, c: &StepCtx<'_>, layout: &Layout) -> Option<Vec2> {
         self.now = c.now;
         let list = c.visit_screens;
-        let under = |x: f64| list.iter().find(|s| s.frame.min_x() <= x && x <= s.frame.max_x()).or(list.first());
-        let Some(screen) = under(self.x) else {
+        if list.is_empty() {
             self.alpha = 0.0;
             return None;
-        };
-        if !self.held && (self.x < screen.frame.min_x() || self.x > screen.frame.max_x()) {
-            self.x = screen.frame.mid_x();
         }
-        self.alpha = if screen.shown { 1.0 } else { 0.0 };
         let mut opened = None;
         let p = c.pointer;
         let down = p.left_down;
@@ -102,17 +109,24 @@ impl GiftBox {
                 self.held = false;
                 self.fall = 0.0;
                 if let Some(home) = self.home.take() {
-                    let p = layout.resolve(home, self.position());
-                    (self.x, self.bottom) = (p.x, p.y);
+                    let p = layout.resolve(home, self.middle());
+                    (self.x, self.bottom) = (p.x, p.y - SIZE / 2.0);
                 }
             } else {
                 opened = Some(Vec2::new(self.x, self.bottom + 24.0));
             }
         }
         self.was_down = down;
+        // After the pointer: a drag may have ended on another screen.
+        let screen = own(list, self.home.unwrap_or(self.middle()))?;
+        self.alpha = if screen.shown { 1.0 } else { 0.0 };
         if !self.held {
-            // A drag may have ended on another screen.
-            let f = floor(under(self.x).unwrap_or(screen), self.x);
+            if self.x < screen.frame.min_x() || self.x > screen.frame.max_x() {
+                self.x = screen.frame.mid_x();
+            }
+            // The floor of the screen the box starts the step on: it cannot
+            // fall through it, and a box below it is put back on it.
+            let f = floor(screen, self.x);
             self.fall -= GRAVITY * c.dt.max(0.0);
             self.bottom += self.fall * c.dt.max(0.0);
             if self.bottom <= f {
@@ -332,5 +346,121 @@ mod tests {
             step_on(&mut g, &l, &screens, &PointerInput::default(), 2.0 + f64::from(i) / 60.0);
         }
         assert_eq!(g.position().y, screens[1].frame.min_y() + 2.0);
+    }
+
+    /// Lets a box fall from `at` and returns where it rests. It must never go
+    /// up more than its own size on the way.
+    fn rests(screens: &[StageScreen], at: Vec2) -> Vec2 {
+        let mut g = GiftBox::new(at);
+        let mut last = at.y;
+        for i in 0..600 {
+            step(&mut g, screens, &PointerInput::default(), f64::from(i) / 60.0);
+            assert!(g.position().y - last < SIZE, "{at:?}: jumped from {last} to {}", g.position().y);
+            last = g.position().y;
+        }
+        g.position()
+    }
+
+    fn at_frame(x: f64, y: f64) -> StageScreen {
+        StageScreen { frame: Frame::new(x, y, 1000.0, 700.0), shown: true, dock: None }
+    }
+
+    #[test]
+    fn a_box_falls_to_the_floor_of_its_own_monitor() {
+        let (low, up) = (at_frame(0.0, 0.0), at_frame(0.0, 700.0));
+        for screens in [[up, low], [low, up]] {
+            for (from, to) in [(300.0, 2.0), (600.0, 2.0), (900.0, 702.0), (1300.0, 702.0), (-20.0, 2.0)] {
+                assert_eq!(rests(&screens, Vec2::new(500.0, from)), Vec2::new(500.0, to), "{from}");
+            }
+            // the taskbar of the upper monitor counts for that one only
+            let docked = screens.map(|s| StageScreen { dock: (s.frame.y > 0.0).then_some((0.0, 1000.0, 740.0)), ..s });
+            assert_eq!(rests(&docked, Vec2::new(500.0, 900.0)).y, 738.0);
+            assert_eq!(rests(&docked, Vec2::new(500.0, 300.0)).y, 2.0);
+        }
+        // let go past the side of the lower one, under a higher neighbour
+        let y = rests(&[at_frame(1000.0, 400.0), low], Vec2::new(1010.0, 200.0)).y;
+        assert_eq!(y, 2.0);
+    }
+
+    #[test]
+    fn a_box_does_not_fall_through_a_floor_in_a_long_step() {
+        let (low, up) = (at_frame(0.0, 0.0), at_frame(0.0, 700.0));
+        for screens in [[up, low], [low, up]] {
+            let mut g = GiftBox::new(Vec2::new(500.0, 1300.0));
+            g.fall = -60000.0;
+            step(&mut g, &screens, &PointerInput::default(), 0.0);
+            assert_eq!(g.position().y, 702.0);
+        }
+    }
+
+    #[test]
+    fn a_box_is_recovered_when_its_monitor_moves_or_goes() {
+        let (low, up) = (at_frame(0.0, 0.0), at_frame(0.0, 700.0));
+        let none = PointerInput::default();
+        let rest = |y: f64, now: &[StageScreen]| {
+            let mut g = GiftBox::new(Vec2::new(500.0, y));
+            step(&mut g, &[low, up], &none, 0.0);
+            // no monitor at all for a moment
+            step(&mut g, &[], &none, 0.1);
+            for i in 0..600 {
+                step(&mut g, now, &none, 1.0 + f64::from(i) / 60.0);
+            }
+            assert_eq!(g.sprite(1).opacity, 1.0);
+            g.position()
+        };
+        assert_eq!(rest(702.0, &[low]), Vec2::new(500.0, 2.0));
+        assert_eq!(rest(2.0, &[up]), Vec2::new(500.0, 702.0));
+        // the lower one gets shorter from below, by more than the box
+        let short = StageScreen { frame: Frame::new(0.0, 150.0, 1000.0, 550.0), ..low };
+        assert_eq!(rest(2.0, &[up, short]), Vec2::new(500.0, 152.0));
+        // nothing above or below: onto the nearest one
+        assert_eq!(rest(2.0, &[at_frame(9000.0, 0.0), at_frame(2000.0, 0.0)]), Vec2::new(2500.0, 2.0));
+    }
+
+    #[test]
+    fn a_box_let_go_anywhere_on_stacked_monitors_rests_where_it_was_seen() {
+        let mon = |id: &str, px: PixelRect, scale: f64| MonitorInfo {
+            id: id.into(),
+            name: id.into(),
+            pixels: px,
+            work: px,
+            scale,
+            primary: px.top == 0,
+        };
+        let hot = Some(SpriteKey::new(Owner::Gift, GIFT_ID));
+        for (above, below) in [(1.0, 1.0), (1.0, 2.0), (2.0, 1.0), (1.5, 1.25)] {
+            let l = Layout::new(vec![
+                mon("above", PixelRect::new(0, -1440, 2560, 0), above),
+                mon("below", PixelRect::new(0, 0, 2560, 1440), below),
+            ]);
+            let screens: Vec<StageScreen> =
+                l.screens().iter().map(|s| StageScreen { frame: s.points, shown: true, dock: None }).collect();
+            let at = |py: f64, left_down: bool| PointerInput {
+                pos: Some(l.to_points(900.0, py)),
+                left_down,
+                right_down: false,
+                hot,
+            };
+            for from in [-700.0, 700.0] {
+                for to in (-1430..1440).step_by(35).map(f64::from) {
+                    let grab = l.to_points(900.0, from);
+                    let mut g = GiftBox::new(Vec2::new(grab.x, grab.y - 20.0));
+                    step_on(&mut g, &l, &screens, &at(from, true), 0.0);
+                    step_on(&mut g, &l, &screens, &at((from + to) / 2.0, true), 0.1);
+                    step_on(&mut g, &l, &screens, &at(to, true), 0.2);
+                    let s = g.sprite(1);
+                    let (x, y) = l.at_point(s.home).unwrap().to_pixels(s.frame.center());
+                    let seen = l.at_pixel(x, y).unwrap();
+                    step_on(&mut g, &l, &screens, &at(to, false), 0.3);
+                    for i in 0..600 {
+                        step_on(&mut g, &l, &screens, &PointerInput::default(), 1.0 + f64::from(i) / 60.0);
+                    }
+                    let p = g.position();
+                    assert_eq!(p.y, seen.points.min_y() + 2.0, "{above} {below}: {from} to {to}");
+                    assert_eq!(l.at_point(g.sprite(1).home).unwrap().info.id, seen.info.id);
+                    assert!((l.to_pixels(Vec2::new(p.x, p.y + SIZE / 2.0)).0 - 900.0).abs() < 2.0);
+                }
+            }
+        }
     }
 }
