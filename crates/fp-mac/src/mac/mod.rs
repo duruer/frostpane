@@ -4,6 +4,7 @@ mod ax;
 mod instance;
 mod notify;
 pub mod overlay;
+mod reopen;
 mod screens;
 mod shell;
 mod sprites;

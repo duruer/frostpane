@@ -1,7 +1,10 @@
 //! Single instance (core-app 2.2): an exclusive `flock` on
 //! `<data>/instance.lock` decides who is first; the first instance listens on
 //! a Unix socket and a second launch writes `open` to it unless quiet.
+//! macOS itself starts no second process for the bundle; it sends the running
+//! one a reopen event (`reopen.rs`).
 
+use super::reopen;
 use crate::logic;
 use fp_platform::{Instance, InstanceGuard};
 use std::fs::File;
@@ -9,7 +12,7 @@ use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 fn socket() -> PathBuf {
@@ -27,6 +30,9 @@ struct First {
 
 impl InstanceGuard for First {
     fn listen(&self, on_open: Box<dyn Fn() + Send>) {
+        let on_open = Arc::new(Mutex::new(on_open));
+        let reopened = on_open.clone();
+        reopen::on_reopen(Box::new(move || reopened.lock().unwrap_or_else(PoisonError::into_inner)()));
         let Some(l) = self.listener.lock().ok().and_then(|mut g| g.take()) else { return };
         let spawned = std::thread::Builder::new().name("frostpane second launch".into()).spawn(move || {
             for conn in l.incoming() {
@@ -34,7 +40,7 @@ impl InstanceGuard for First {
                 let _ = c.set_read_timeout(Some(Duration::from_secs(1)));
                 let mut buf = [0u8; 64];
                 if c.read(&mut buf).is_ok_and(|n| logic::is_open(&buf[..n])) {
-                    on_open();
+                    on_open.lock().unwrap_or_else(PoisonError::into_inner)();
                 }
             }
         });
