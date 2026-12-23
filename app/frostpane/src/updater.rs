@@ -21,6 +21,9 @@ pub const UPDATED_FLAG: &str = "--updated";
 /// Pref: the version an update just put in place (toast on its first start).
 pub const KEY_UPDATED_TO: &str = "updatedTo";
 
+/// Wait after a failed install before an automatic one is tried again.
+pub const QUIET_RETRY_S: f64 = 4.0 * 3600.0;
+
 /// Why an install stopped (the card shows one message per kind).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fail {
@@ -131,6 +134,8 @@ pub struct SelfUpdate {
     tag: Option<String>,
     ready: bool,
     installed: bool,
+    /// No automatic install before this time.
+    quiet_from: f64,
 }
 
 impl SelfUpdate {
@@ -153,6 +158,7 @@ impl SelfUpdate {
             tag: None,
             ready: false,
             installed: false,
+            quiet_from: f64::NEG_INFINITY,
         }
     }
 
@@ -193,8 +199,15 @@ impl SelfUpdate {
         self.ready && self.tag.as_deref() == Some(r.tag.as_str())
     }
 
-    pub fn ready(&self) -> bool {
-        self.ready
+    /// Staged, and no install failed a short while ago: an automatic
+    /// install may run. Without the wait it would run on every tick.
+    pub fn quiet_ready(&self, now: f64) -> bool {
+        self.ready && now >= self.quiet_from
+    }
+
+    /// An install failed at `now`.
+    pub fn hold_quiet(&mut self, now: f64) {
+        self.quiet_from = now + QUIET_RETRY_S;
     }
 
     /// Start fetching `r`. False when nothing started (busy, already
@@ -264,15 +277,19 @@ impl SelfUpdate {
         if !self.ready || self.installed {
             return Err(Fail::Install);
         }
-        plat::swap(plan).map_err(|e| {
+        if let Err(e) = plat::swap(plan) {
             log::warn!("update: swap failed: {e}");
-            Fail::Install
-        })?;
+            // Without the staged copy (an antivirus may have taken it) the
+            // next check has to fetch it again.
+            self.ready = plan.staged.exists();
+            return Err(Fail::Install);
+        }
         if let Err(e) = os.relaunch(plan, args) {
             log::warn!("update: relaunch failed: {e}");
             if let Err(e) = plat::unswap(plan) {
                 log::error!("update: rollback failed: {e}");
             }
+            self.ready = plan.staged.exists();
             return Err(Fail::Install);
         }
         self.installed = true;
@@ -445,7 +462,7 @@ mod tests {
         let msgs = wait(&mut r.up);
         assert_eq!(msgs.first(), Some(&Msg::Progress { done: 0, total: 7 }));
         assert_eq!(msgs.last(), Some(&Msg::Ready));
-        assert!(r.up.ready() && r.up.ready_for(&rel));
+        assert!(r.up.quiet_ready(0.0) && r.up.ready_for(&rel));
         assert_eq!(r.up.tag(), Some("v9.0.0"));
         assert!(!r.up.start(&rel), "already staged");
         // The download area is cleaned once staged.
@@ -466,7 +483,7 @@ mod tests {
         let mut r = rig("tampered", b"evil!!!", false);
         assert!(r.up.start(&release(true)));
         assert_eq!(wait(&mut r.up).last(), Some(&Msg::Failed(Fail::Verify)));
-        assert!(!r.up.ready());
+        assert!(!r.up.quiet_ready(0.0));
         assert_eq!(std::fs::read(r.dir.join("app/frostpane.exe")).unwrap(), b"old");
         assert!(!r.dir.join("app/frostpane.exe.new").exists());
         // No signature on the release.
@@ -497,6 +514,29 @@ mod tests {
         assert!(r.up.apply_at_quit());
         assert_eq!(std::fs::read(r.dir.join("app/frostpane.exe")).unwrap(), b"payload");
         assert!(!r.up.apply_at_quit());
+        let _ = std::fs::remove_dir_all(&r.dir);
+    }
+
+    #[test]
+    fn failed_install_waits_before_the_next_quiet_one() {
+        let mut r = rig("quiet", b"payload", true);
+        let rel = release(true);
+        assert!(r.up.start(&rel));
+        assert_eq!(wait(&mut r.up).last(), Some(&Msg::Ready));
+        assert!(r.up.quiet_ready(100.0));
+        assert_eq!(r.up.install(&[]), Err(Fail::Install));
+        r.up.hold_quiet(100.0);
+        assert!(!r.up.quiet_ready(100.1) && !r.up.quiet_ready(99.0 + QUIET_RETRY_S));
+        assert!(r.up.quiet_ready(100.0 + QUIET_RETRY_S));
+        // The user can still ask at once.
+        assert!(r.up.ready_for(&rel));
+        // The staged copy was taken away: it is fetched again.
+        std::fs::remove_file(r.dir.join("app/frostpane.exe.new")).unwrap();
+        assert_eq!(r.up.install(&[]), Err(Fail::Install));
+        assert!(!r.up.ready_for(&rel) && !r.up.quiet_ready(1e9));
+        assert_eq!(std::fs::read(r.dir.join("app/frostpane.exe")).unwrap(), b"old");
+        assert!(r.up.start(&rel));
+        assert_eq!(wait(&mut r.up).last(), Some(&Msg::Ready));
         let _ = std::fs::remove_dir_all(&r.dir);
     }
 

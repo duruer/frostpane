@@ -157,7 +157,11 @@ pub fn swap(plan: &InstallPlan) -> io::Result<()> {
 /// Undoes [`swap`] (the new copy could not be started): the new copy goes
 /// back to `staged`, the old one back to `target`.
 pub fn unswap(plan: &InstallPlan) -> io::Result<()> {
-    std::fs::rename(&plan.target, &plan.staged)?;
+    match std::fs::rename(&plan.target, &plan.staged) {
+        // An antivirus may have taken the new copy; the old one still returns.
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
     std::fs::rename(&plan.aside, &plan.target)
 }
 
@@ -179,6 +183,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn unswap_returns_the_old_copy_when_the_new_one_is_gone() {
+        let d = tmp("unswap-gone");
+        let target = d.join("frostpane.exe");
+        std::fs::write(&target, b"old").unwrap();
+        let plan = plan(InstallKind::WindowsExe, &target, |_| true).unwrap();
+        std::fs::write(&plan.staged, b"new").unwrap();
+        swap(&plan).unwrap();
+        std::fs::remove_file(&target).unwrap();
+        unswap(&plan).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"old");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

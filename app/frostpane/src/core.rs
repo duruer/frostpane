@@ -1282,7 +1282,7 @@ impl Core {
             self.install_now(false);
         } else if self.restart_at.is_none()
             && self.weathers.settings.auto_update
-            && self.self_update.ready()
+            && self.self_update.quiet_ready(now)
             && update_idle(
                 self.visible,
                 self.cards.any_open(),
@@ -1312,6 +1312,7 @@ impl Core {
             }
             Err(f) => {
                 let _ = self.prefs.set(updater::KEY_UPDATED_TO, None);
+                self.self_update.hold_quiet(self.clock.now());
                 self.install_asked = false;
                 self.cards.set_update_phase(UpdatePhase::Failed(card_fail(f)));
                 if let Some(r) = self.release.clone()
