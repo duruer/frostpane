@@ -48,8 +48,17 @@ fn the_weather_returns_after_a_lost_device() {
     let lost = Instant::now();
     assert!(wait(10, || host.needs_rebuild()), "the loss was not noticed");
     assert!(lost.elapsed() >= Duration::from_secs(1), "the driver gets a moment first");
-    // `other` still holds the dead device, like the egui windows would.
-    host.rebuild(&m).expect("rebuild");
+    // `other` still holds the dead device, like the egui windows would. A GPU
+    // gives a new one all the same; the software adapter (CI) only when
+    // nothing holds the dead one, and until then the retries go on.
+    let mut other = Some(other);
+    if let Err(e) = host.rebuild(&m) {
+        eprintln!("not while the dead device is held: {e}");
+        assert!(wait(10, || host.needs_rebuild()), "no retry after a failed rebuild");
+        other = None;
+        host.rebuild(&m).expect("rebuild");
+    }
     assert!(wait(10, || host.frames() > 5), "no frames after the rebuild");
     assert!(!host.needs_rebuild());
+    drop(other);
 }
