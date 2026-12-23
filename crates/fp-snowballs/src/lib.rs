@@ -923,16 +923,20 @@ impl Balls {
     fn drop_ball(&mut self, i: usize, dt: f64, ledges: &Ledges, riders: &[u64], out: &mut Vec<BallEvent>) {
         let id = self.list[i].id;
         let r = self.list[i].r;
-        let prev = self.list[i].c;
-        {
+        let start = self.list[i].c;
+        // Where the ball went in the points of the monitor it was on.
+        let went = {
             let b = &mut self.list[i];
             b.v.y -= GRAVITY * dt;
-            b.c = self.layout.resolve(prev, b.c + b.v * dt);
+            let went = b.c + b.v * dt;
+            b.c = self.layout.resolve(start, went);
             b.angle -= b.v.x * dt / b.r * 0.3;
             b.hidden = false;
-        }
+            went
+        };
         let (c, v) = (self.list[i].c, self.list[i].v);
-        let prev = self.layout.seen_from(c, prev);
+        let crossed = c != went;
+        let prev = self.layout.seen_from(c, start);
         if self.list[i].thrown && v.len() > THROWN_HIT {
             let hit = (0..self.list.len()).find(|&k| {
                 let o = &self.list[k];
@@ -986,20 +990,39 @@ impl Balls {
             .filter(|l| l.shown && l.spans(c.x) && !l.is_blocked(c.x))
             .filter(|l| bottom_prev >= l.top - 1.0 - l.velocity.y.max(0.0) * dt - 0.5 && bottom <= l.top - 1.0)
             .max_by(|a, b| a.top.total_cmp(&b.top))
-            .map(|l| (l.key, l.top - 1.0));
-        let floor = || {
-            ledges
-                .screens()
-                .iter()
-                .find(|s| {
-                    c.x >= s.frame.min_x() && c.x <= s.frame.max_x() && bottom < s.frame.min_y() + GROUND_HEIGHT - 1.0
-                })
-                .map(|s| (LedgeKey::new(s.frame.min(), SurfaceId::Ground), s.frame.min_y() + GROUND_HEIGHT - 1.0))
+            .map(|l| (l.key, l.top - 1.0, c.x));
+        let floor = |s: &Screen| s.frame.min_y() + GROUND_HEIGHT - 1.0;
+        let over = |s: &Screen, x: f64| x >= s.frame.min_x() && x <= s.frame.max_x();
+        let land = |s: &Screen, x: f64| (LedgeKey::new(s.frame.min(), SurfaceId::Ground), floor(s), x);
+        // The floors the ball fell through in this step, shown or not. Points
+        // are not continuous across a border between two scales, so the floor
+        // of the monitor it just left is checked in that monitor's points.
+        let through = ledges.screens().iter().filter_map(|s| {
+            let (from, to) = if crossed && s.frame.contains(start) { (start, went) } else { (prev, c) };
+            let fell = over(s, to.x) && from.y - r >= floor(s) - 0.5 && to.y - r <= floor(s);
+            fell.then(|| land(s, to.x))
+        });
+        // A ball that is below the floor of its own screen without having
+        // fallen through it (the screen or a ledge changed) is put back on it.
+        // Off every screen its own one is the lowest above it, unless it just
+        // came past the side of another one.
+        let below = |s: &&Screen| {
+            if !over(s, c.x) || bottom >= floor(s) {
+                return false;
+            }
+            if ledges.screens().iter().any(|o| o.frame.contains(c)) {
+                return s.frame.contains(c) && v.y <= 0.0;
+            }
+            let lower = |o: &Screen| over(o, c.x) && floor(o) < floor(s);
+            let past = |o: &Screen| !over(o, c.x) && o.frame.inset(-r, -r).contains(start);
+            !ledges.screens().iter().any(|o| lower(o) || past(o))
         };
-        if let Some((key, t)) = landing.or_else(floor) {
+        let own = || ledges.screens().iter().find(below).map(|s| land(s, c.x));
+        let highest = landing.into_iter().chain(through).max_by(|a, b| a.1.total_cmp(&b.1));
+        if let Some((key, t, x)) = highest.or_else(own) {
             if !self.breaks(i, -v.y, out) {
                 let b = &mut self.list[i];
-                b.c.y = t + r;
+                b.c = Vec2::new(x, t + r);
                 b.v = Vec2::new(v.x * 0.6, 0.0);
                 b.support = Support::Ledge(key);
             }

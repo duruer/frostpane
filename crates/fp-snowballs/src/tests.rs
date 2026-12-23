@@ -1736,3 +1736,128 @@ fn snowmen_saved_at_the_old_places_of_the_monitors_come_back() {
         assert!(l.screens().iter().any(|m| m.points.contains(c)), "{c:?}");
     }
 }
+
+// ---- monitors above each other ----
+
+fn frame_at(x: f64, y: f64) -> ScreenSnap {
+    ScreenSnap { frame: Frame::new(x, y, 1000.0, 700.0), shown: true, ground: true, surfaces: vec![] }
+}
+fn ground_key(x: f64, y: f64) -> LedgeKey {
+    LedgeKey::new(Vec2::new(x, y), SurfaceId::Ground)
+}
+
+/// Two monitors at one scale, one above the other, listed either way round.
+fn towers() -> [Vec<ScreenSnap>; 2] {
+    [vec![frame_at(0.0, 700.0), frame_at(0.0, 0.0)], vec![frame_at(0.0, 0.0), frame_at(0.0, 700.0)]]
+}
+
+impl Sim {
+    /// Drops a ball of radius 10 and returns the ledge it stands on.
+    fn lands(&mut self, x: f64, y: f64, v: Vec2) -> Option<LedgeKey> {
+        let id = self.put(x, y, 10.0, Support::Air);
+        self.balls.list.last_mut().unwrap().v = v;
+        self.step(300);
+        let i = self.balls.idx(id)?;
+        let Support::Ledge(key) = self.balls.list[i].support else { panic!("still in the air") };
+        Some(key)
+    }
+}
+
+#[test]
+fn a_ball_lands_only_on_a_floor_it_was_above() {
+    let (lower, upper) = (ground_key(0.0, 0.0), ground_key(0.0, 700.0));
+    for snaps in towers() {
+        for shown in [true, false] {
+            let snaps: Vec<_> = snaps.iter().map(|s| ScreenSnap { ground: shown, ..s.clone() }).collect();
+            let mut s = Sim::screens(&snaps);
+            // let go in the air on the lower monitor
+            assert_eq!(s.lands(100.0, 300.0, Vec2::ZERO), Some(lower));
+            assert_eq!(s.lands(200.0, 695.0, Vec2::new(0.0, 900.0)), Some(upper), "thrown up into it");
+            assert_eq!(s.lands(300.0, 360.0, Vec2::new(0.0, 200.0)), Some(lower), "not high enough");
+            assert_eq!(s.lands(400.0, 900.0, Vec2::ZERO), Some(upper));
+            // too close to the floor for its size when let go
+            assert_eq!(s.lands(500.0, 706.0, Vec2::ZERO), Some(upper));
+            assert_eq!(s.lands(600.0, 5.0, Vec2::ZERO), Some(lower));
+            // below every screen, and in the air for a moment there
+            assert_eq!(s.lands(700.0, -40.0, Vec2::new(0.0, 100.0)), Some(lower));
+        }
+    }
+}
+
+#[test]
+fn a_fast_ball_does_not_tunnel_through_a_floor() {
+    for snaps in towers() {
+        for start in [715.0, 730.0, 760.0] {
+            let mut s = Sim::screens(&snaps);
+            let id = s.put(500.0, start, 10.0, Support::Air);
+            s.balls.list[0].v.y = -1250.0;
+            s.now += MAX_DT;
+            // the longest step: about 70 points, too soft to break
+            s.balls.step(MAX_DT, s.now, &s.ledges, &s.ptr, &mut s.out);
+            s.step(2);
+            assert_eq!(s.ball(id).support, Support::Ledge(ground_key(0.0, 700.0)), "{start}");
+        }
+    }
+}
+
+#[test]
+fn a_ball_under_a_moved_screen_is_recovered() {
+    for snaps in towers() {
+        // the lower screen gets shorter from below, the upper one stays
+        let mut s = Sim::screens(&snaps);
+        let id = s.put(500.0, 14.0, 10.0, Support::Ledge(ground_key(0.0, 0.0)));
+        s.step(1);
+        let mut now = snaps.clone();
+        now.iter_mut().filter(|n| n.frame.y == 0.0).for_each(|n| n.frame = Frame::new(0.0, 100.0, 1000.0, 600.0));
+        s.show(&now);
+        s.step(60);
+        assert_eq!(s.ball(id).support, Support::Ledge(ground_key(0.0, 100.0)));
+    }
+}
+
+#[test]
+fn a_ball_that_leaves_beside_a_higher_monitor_does_not_climb_onto_it() {
+    let mut s = Sim::screens(&[frame_at(0.0, 0.0), frame_at(1000.0, 400.0)]);
+    assert_eq!(s.lands(980.0, 100.0, Vec2::new(300.0, 0.0)), None, "gone like past any other edge");
+    assert_eq!(s.lands(980.0, 550.0, Vec2::new(300.0, 0.0)), Some(ground_key(1000.0, 400.0)));
+}
+
+#[test]
+fn balls_on_stacked_monitors_with_different_scales() {
+    let mon = |id: &str, px: PixelRect, scale: f64| MonitorInfo {
+        id: id.into(),
+        name: id.into(),
+        pixels: px,
+        work: px,
+        scale,
+        primary: px.top == 0,
+    };
+    for (below, above) in [(1.0, 2.0), (2.0, 1.0), (1.5, 1.25)] {
+        let l = Layout::new(vec![
+            mon("above", PixelRect::new(0, -1440, 2560, 0), above),
+            mon("below", PixelRect::new(0, 0, 2560, 1440), below),
+        ]);
+        let snaps: Vec<ScreenSnap> = l
+            .screens()
+            .iter()
+            .map(|s| ScreenSnap { frame: s.points, shown: true, ground: true, surfaces: vec![] })
+            .collect();
+        let key = |i: usize| LedgeKey::new(snaps[i].frame.min(), SurfaceId::Ground);
+        let rig = || {
+            let mut s = Sim::screens(&snaps);
+            s.balls.set_layout(&l);
+            s
+        };
+        let (up, low) = (snaps[0].frame, snaps[1].frame);
+        assert_eq!(rig().lands(400.0, low.min_y() + 300.0, Vec2::ZERO), Some(key(1)));
+        // fast through the floor of the upper one, in the longest step
+        for height in [15.0, 25.0, 40.0, 60.0] {
+            let mut s = rig();
+            let id = s.put(400.0, up.min_y() + height, 10.0, Support::Air);
+            s.balls.list[0].v.y = -1250.0;
+            s.balls.step(MAX_DT, s.now + MAX_DT, &s.ledges, &s.ptr, &mut s.out);
+            assert_eq!(s.ball(id).support, Support::Ledge(key(0)), "{below} {above} {height}");
+            assert_eq!(s.ball(id).c, Vec2::new(400.0, up.min_y() + GROUND_HEIGHT - 1.0 + 10.0));
+        }
+    }
+}

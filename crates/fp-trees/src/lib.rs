@@ -251,24 +251,28 @@ impl Tree {
         self.hidden = false;
         let fx = self.foot.x;
         let gap = |s: &Shelf| (s.min_x - fx).max(0.0).max(fx - s.max_x);
-        if let Some(g) = min_key(shelves.iter().filter(|s| s.ground), gap) {
+        let on = |p: Vec2| shelves.iter().find(|s| s.ground && s.screen.contains(p));
+        // Past the side of its screen with no other one there: held back.
+        let left = if on(self.foot).is_none() { on(old) } else { None };
+        if let Some(g) = left.or_else(|| min_key(shelves.iter().filter(|s| s.ground), gap)) {
             self.foot.x = clamp_to(self.foot.x, g.min_x + EDGE, g.max_x - EDGE);
         }
         let foot = self.foot;
         let doomed = self.doomed;
         let landing = min_key(
             shelves.iter().filter(|s| {
-                !s.ground
-                    && s.shown
-                    && s.spans(foot.x)
-                    && (!doomed || s.is_dock())
-                    && old.y >= s.top - 1.0 - 0.5
-                    && foot.y <= s.top - 1.0
-                    && !s.blocked_at(foot.x)
+                let stands = s.ground || (s.shown && (!doomed || s.is_dock()) && !s.blocked_at(foot.x));
+                stands && s.spans(foot.x) && old.y >= s.top - 1.0 - 0.5 && foot.y <= s.top - 1.0
             }),
             |s| -s.top,
         )
-        .or_else(|| shelves.iter().find(|s| s.ground && s.spans(foot.x) && foot.y <= s.top - 1.0));
+        // Below the ground of its own screen without having fallen through it
+        // (the screen changed): back onto it. Below every screen its own one
+        // is the lowest; a ground further up is not its own.
+        .or_else(|| {
+            let column = shelves.iter().filter(|s| s.ground && s.spans(foot.x));
+            on(foot).or_else(|| min_key(column, |s| s.top)).filter(|s| foot.y <= s.top - 1.0)
+        });
         let Some(s) = landing else {
             return false;
         };

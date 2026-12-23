@@ -602,6 +602,34 @@ fn trees_fall_onto_the_nearest_of_two_screens() {
 }
 
 #[test]
+fn a_tree_lands_only_on_a_ground_it_was_above() {
+    let at = |x: f64, y: f64| ScreenSnap { frame: Frame::new(x, y, 1000.0, 700.0), ..screen_at(0.0, vec![]) };
+    let ground = |x: f64, y: f64| Some(LedgeKey::new(Vec2::new(x, y), SurfaceId::Ground));
+    let lands = |snaps: &[ScreenSnap], foot: Vec2, vel: Vec2| {
+        let mut g = Grove::new(10);
+        let mut t = Tree::new(1, TreeLook::default(), 1, foot);
+        t.vel = vel;
+        g.trees.push(t);
+        for i in 0..200 {
+            g.step(DT, f64::from(i) * DT, snaps, &PointerInput::default(), false, &mut Vec::new());
+        }
+        g.trees[0].support
+    };
+    let (low, up) = (at(0.0, 0.0), at(0.0, 700.0));
+    for snaps in [[up.clone(), low.clone()], [low.clone(), up]] {
+        assert_eq!(lands(&snaps, Vec2::new(500.0, 300.0), Vec2::ZERO), ground(0.0, 0.0));
+        assert_eq!(lands(&snaps, Vec2::new(500.0, 900.0), Vec2::ZERO), ground(0.0, 700.0));
+        // through the ground in one step, and already below it
+        assert_eq!(lands(&snaps, Vec2::new(500.0, 710.0), Vec2::new(0.0, -5000.0)), ground(0.0, 700.0));
+        assert_eq!(lands(&snaps, Vec2::new(500.0, 702.0), Vec2::ZERO), ground(0.0, 700.0));
+        assert_eq!(lands(&snaps, Vec2::new(500.0, -50.0), Vec2::ZERO), ground(0.0, 0.0));
+    }
+    // drifting off the side under a higher monitor: it stays on its own one
+    let step = [at(1000.0, 400.0), low];
+    assert_eq!(lands(&step, Vec2::new(985.0, 300.0), Vec2::new(200.0, 0.0)), ground(0.0, 0.0));
+}
+
+#[test]
 fn blink_and_snow_redraw_bump_the_revision() {
     let mut rig = Rig::new(100, vec![]);
     let id = rig.tree(1);
