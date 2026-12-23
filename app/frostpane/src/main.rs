@@ -161,6 +161,9 @@ fn main() -> eframe::Result {
     }
 
     let prefs = Prefs::load(dir.join("settings.json"));
+    if let Some(p) = prefs.problem() {
+        log::warn!("{p}");
+    }
     let (settings, dirty) = Settings::from_map(prefs.map());
     let mut prefs = prefs;
     if dirty {
