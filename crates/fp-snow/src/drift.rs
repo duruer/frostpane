@@ -17,12 +17,16 @@ const WIDEST_ROLL: usize = 60;
 const REPOSE_THRESHOLD: f64 = 1.0;
 const GRAVITY: f64 = 2500.0;
 const ADHESION: f64 = 3500.0;
-const JUMP_SPEED: f64 = 6000.0;
+const HOLD: f64 = 6000.0;
 const BREAK_LIFT: f64 = 10.0;
+/// Speed off the ledge (pt/s) that throws the whole pile; slower lifts throw
+/// a share of it, at least `LEAST_BREAK`.
+const FULL_BREAK_SPEED: f64 = 1200.0;
+const LEAST_BREAK: f64 = 0.12;
 const SHAKING: f64 = 4.0;
 const TRACK_TIME: f64 = 0.06;
-const GRIP: f64 = 3.0;
-const SLIP: f64 = 2.0;
+const GRIP: f64 = 1.6;
+const SLIP: f64 = 1.2;
 const SMALLEST_CHUNK: f64 = 14.0;
 const CARRY_CURSOR_RADIUS: f64 = 10.0;
 
@@ -475,10 +479,10 @@ impl Drift {
         }
         // horizontal
         let push = -accel.x;
-        let f = if self.offset.y > 0.0 { 0.0 } else { (JUMP_SPEED + accel.y).max(0.0) };
+        let f = if self.offset.y > 0.0 { 0.0 } else { (HOLD + accel.y).max(0.0) };
         let mut vx = self.offset_vel.x;
         if vx != 0.0 || push.abs() > GRIP * f {
-            // |push| > 3F >= 0 means push != 0 whenever vx == 0.
+            // |push| > GRIP * F >= 0 means push != 0 whenever vx == 0.
             let sign = if vx != 0.0 { vx.signum() } else { push.signum() };
             let next = vx + (push - sign * SLIP * f) * dt;
             vx = if f > 0.0 && next * sign <= 0.0 { 0.0 } else { next };
@@ -506,7 +510,9 @@ impl Drift {
         }
         self.refresh_top();
         if self.offset.y > BREAK_LIFT {
-            self.break_up(1.0, carried, rng, out);
+            // The top layer flies off, the rest drops back on the ledge.
+            let share = (self.offset_vel.y / FULL_BREAK_SPEED).clamp(LEAST_BREAK, 1.0);
+            self.break_up(share, carried, rng, out);
             self.offset = Vec2::ZERO;
             self.offset_vel = Vec2::ZERO;
         } else if self.agitation > SHAKING {

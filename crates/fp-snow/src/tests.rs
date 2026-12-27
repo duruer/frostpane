@@ -619,12 +619,19 @@ fn carry_follows_origin_and_sheds_columns() {
 fn carry_lift_breaks_pile() {
     let mut d = loaded(100.0);
     d.offset = Vec2::new(0.0, 12.0);
-    d.offset_vel = Vec2::new(0.0, 100.0);
+    d.offset_vel = Vec2::new(0.0, 600.0);
+    let before = total(&d);
     let mut out = Vec::new();
     d.carry(DT, &mut rng(1), &mut out);
-    assert!(d.is_empty());
+    let left = total(&d) / before;
+    assert!(left > 0.4 && left < 0.7, "about half flies off, the rest stays: {left}");
     assert_eq!(d.offset, Vec2::ZERO);
     assert!(!out.is_empty());
+    // thrown hard enough, all of it goes
+    d.offset = Vec2::new(0.0, 12.0);
+    d.offset_vel = Vec2::new(0.0, 2000.0);
+    d.carry(DT, &mut rng(1), &mut out);
+    assert!(d.is_empty());
 }
 
 #[test]
@@ -877,6 +884,39 @@ fn update_drag_start_teleport_and_resize() {
     let d = f.drift(id).unwrap();
     assert_eq!(d.velocity, Vec2::ZERO);
     assert_eq!(d.track, d.origin);
+}
+
+/// Share of the pile left after a smooth drag by `(dx, dy)` in `secs`.
+fn kept_after_drag(dx: f64, dy: f64, secs: f64) -> f64 {
+    let mut f = field(42);
+    let id = SurfaceId::Window(5);
+    f.set_share(0.0);
+    f.flakes.clear();
+    f.update(&[surf(5, 100.0, 100.0, 400.0, 100.0)], DT, false);
+    pile(&mut f, id, 5.0);
+    let mut still = field(42);
+    still.set_share(0.0);
+    still.flakes.clear();
+    still.update(&[surf(5, 100.0, 100.0, 400.0, 100.0)], DT, false);
+    pile(&mut still, id, 5.0);
+    for k in 1..=((secs + 0.3) / DT) as usize {
+        let u = (k as f64 * DT / secs).min(1.0);
+        let s = u * u * u * (10.0 - 15.0 * u + 6.0 * u * u);
+        f.update(&[surf(5, 100.0 + dx * s, 100.0 + dy * s, 400.0, 100.0)], DT, false);
+        f.step(DT, None);
+        still.step(DT, None);
+    }
+    total(f.drift(id).unwrap()) / total(still.drift(id).unwrap())
+}
+
+#[test]
+fn faster_drags_shed_more_snow_step_by_step() {
+    for (dx, dy) in [(600.0, 0.0), (0.0, 300.0), (0.0, -300.0)] {
+        let kept: Vec<f64> = [1.0, 0.6, 0.4, 0.3, 0.2, 0.15].iter().map(|t| kept_after_drag(dx, dy, *t)).collect();
+        assert!(kept[0] > 0.95, "a calm drag carries the snow along: {kept:?}");
+        assert!(kept[2] > 0.3 && kept[2] < 0.97, "a brisk drag sheds a part: {kept:?}");
+        assert!(kept[5] < kept[2], "a flick sheds more: {kept:?}");
+    }
 }
 
 #[test]

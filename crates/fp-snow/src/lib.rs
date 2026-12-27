@@ -58,6 +58,10 @@ const SWEEP_SPEED: f64 = 20.0;
 const FASTEST_SWEEP: f64 = 800.0;
 const WIND_LAG: f64 = 0.8;
 const SETTLE_EVERY: f64 = 0.05;
+/// A window that moves faster than this and farther than
+/// `TELEPORT_DISTANCE` in one poll jumped; anything less is a drag.
+const TELEPORT_SPEED: f64 = 6000.0;
+const TELEPORT_DISTANCE: f64 = 160.0;
 const SMALLEST_LUMP: f64 = 6.0;
 const LUMP_AREA: f64 = 90.0;
 const LARGEST_LUMP: f64 = 11.0;
@@ -797,7 +801,7 @@ fn follow(
     if resized {
         d.track = origin;
         d.velocity = Vec2::ZERO;
-    } else if delta.len() / step > 6000.0 {
+    } else if delta.len() > TELEPORT_DISTANCE && delta.len() / step > TELEPORT_SPEED {
         d.break_up(1.0, Vec2::ZERO, rng, out);
         d.offset = Vec2::ZERO;
         d.offset_vel = Vec2::ZERO;
