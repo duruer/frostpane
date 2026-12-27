@@ -379,16 +379,19 @@ impl Xc {
         }
         logic::monitor_order(&mut raw, |m| (m.2, m.1.left));
         let single = raw.len() == 1;
-        let workarea = if single && reserved.is_empty() {
+        // No dock window: the shell may draw its panel itself (GNOME, Cinnamon).
+        let (workarea, per_monitor) = if reserved.is_empty() {
             let d = self.current_desktop().unwrap_or(0);
-            self.prop32(self.root, self.atoms._NET_WORKAREA).and_then(|v| logic::net_workarea(&v, d))
+            let all = self.prop32(self.root, self.atoms._NET_WORKAREA).filter(|_| single);
+            (all.and_then(|v| logic::net_workarea(&v, d)), self.gtk_workareas(d))
         } else {
-            None
+            (None, None)
         };
         raw.into_iter()
             .map(|(name, px, primary, mm)| {
                 let mut work = logic::work_area(px, &reserved);
-                if let Some(wa) = workarea {
+                let own = per_monitor.as_deref().and_then(|v| logic::gtk_workarea(v, px));
+                if let Some(wa) = own.or(workarea) {
                     let c = PixelRect::new(
                         wa.left.max(px.left),
                         wa.top.max(px.top),
@@ -412,9 +415,22 @@ impl Xc {
             .collect()
     }
 
+    /// Per-monitor work areas that mutter and muffin publish for GTK.
+    fn gtk_workareas(&self, desktop: u32) -> Option<Vec<u32>> {
+        let name = format!("_GTK_WORKAREAS_D{desktop}");
+        let atom = self.conn.intern_atom(true, name.as_bytes()).ok()?.reply().ok()?.atom;
+        if atom == 0 { None } else { self.prop32(self.root, atom) }
+    }
+
     pub fn shelves(&self) -> Vec<PixelRect> {
-        let mons: Vec<PixelRect> = self.monitors().iter().map(|m| m.pixels).collect();
-        logic::shelves(&self.reserved(), &mons)
+        let monitors = self.monitors();
+        let reserved = self.reserved();
+        if reserved.is_empty() {
+            let areas: Vec<(PixelRect, PixelRect)> = monitors.iter().map(|m| (m.pixels, m.work)).collect();
+            return logic::work_shelves(&areas);
+        }
+        let mons: Vec<PixelRect> = monitors.iter().map(|m| m.pixels).collect();
+        logic::shelves(&reserved, &mons)
     }
 
     /// Pointer `(x, y, mask)` on the root, and the root child under it.

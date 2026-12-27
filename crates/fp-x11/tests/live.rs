@@ -240,4 +240,13 @@ fn live_x11() {
     drain_until(&rx, &HookEvent::Destroy(i64::from(win)));
     c.destroy_window(dock).unwrap();
     c.flush().unwrap();
+
+    // ---- a panel the shell draws itself: only its work areas show it -------
+    wait_for("no shelf without the dock", || os.taskbar_shelves().is_empty());
+    let px = os.monitors()[0].pixels;
+    let area = [px.left, px.top, px.width(), px.height() - 48].map(|v| u32::try_from(v).unwrap());
+    c.change_property32(PropMode::REPLACE, root, atom(&c, "_GTK_WORKAREAS_D0"), AtomEnum::CARDINAL, &area).unwrap();
+    c.sync().unwrap();
+    assert_eq!(os.taskbar_shelves(), vec![PixelRect::new(px.left, px.bottom - 48, px.right, px.bottom)]);
+    assert_eq!(os.monitors()[0].work.bottom, px.bottom - 48);
 }

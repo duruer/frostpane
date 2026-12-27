@@ -323,6 +323,25 @@ pub fn shelves(reserved: &[(Edge, PixelRect)], monitors: &[PixelRect]) -> Vec<Pi
     out
 }
 
+/// Work area of `monitor` in a `_GTK_WORKAREAS_D<n>` list (x, y, w, h per
+/// monitor): the entry that lies inside it.
+pub fn gtk_workarea(v: &[u32], monitor: PixelRect) -> Option<PixelRect> {
+    (0..v.len() as u32 / 4).filter_map(|i| net_workarea(v, i)).find(|r| {
+        r.left >= monitor.left && r.top >= monitor.top && r.right <= monitor.right && r.bottom <= monitor.bottom
+    })
+}
+
+/// Shelves of a desktop whose panel is no X window (GNOME Shell, Cinnamon
+/// draw it themselves): the strip each `(monitor, work area)` leaves free at
+/// the bottom, when it is wider than tall.
+pub fn work_shelves(monitors: &[(PixelRect, PixelRect)]) -> Vec<PixelRect> {
+    monitors
+        .iter()
+        .map(|(m, w)| PixelRect::new(m.left, w.bottom.max(m.top), m.right, m.bottom))
+        .filter(|r| r.height() > 0 && r.width() > r.height())
+        .collect()
+}
+
 // ---- monitors ------------------------------------------------------------
 
 /// The value of the `Xft.dpi` X resource.
@@ -759,6 +778,13 @@ mod tests {
         );
         assert_eq!(net_workarea(&[0, 0, 100, 90, 0, 24, 100, 66], 1), Some(PixelRect::new(0, 24, 100, 90)));
         assert_eq!(net_workarea(&[0, 0, 100, 90], 1), None);
+        // Panels drawn by the shell: only the work areas tell where they are.
+        let list = [0, 0, 1920, 1040, 1920, 30, 1920, 1050];
+        let (l, r) = (gtk_workarea(&list, left).unwrap(), gtk_workarea(&list, right).unwrap());
+        assert_eq!((l, r), (PixelRect::new(0, 0, 1920, 1040), PixelRect::new(1920, 30, 3840, 1080)));
+        assert_eq!(gtk_workarea(&list[..4], right), None);
+        assert_eq!(work_shelves(&[(left, l), (right, r)]), vec![PixelRect::new(0, 1040, 1920, 1080)]);
+        assert!(work_shelves(&[(left, left), (left, PixelRect::new(60, 0, 1920, 1080))]).is_empty());
         assert_eq!(net_workarea(&[0, 0, 0, 90], 0), None);
     }
 
