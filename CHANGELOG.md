@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.3.4](https://github.com/duruer/frostpane/compare/v1.3.3...v1.3.4) (2026-12-27)
+
+
+### Bug Fixes
+
+* let snow settle on panels the X11 shell draws itself ([19bf836](https://github.com/duruer/frostpane/commit/19bf836edde126e2d34b6d369a67c6f92e03a7cf)), closes [#4](https://github.com/duruer/frostpane/issues/4)
+* shed snow step by step when a window is dragged ([1731bec](https://github.com/duruer/frostpane/commit/1731becbc802c4760d98fd47e8cc79ff3058e948)), closes [#4](https://github.com/duruer/frostpane/issues/4)
+
 ## [1.3.3](https://github.com/duruer/frostpane/compare/v1.3.2...v1.3.3) (2026-12-23)
 
 
