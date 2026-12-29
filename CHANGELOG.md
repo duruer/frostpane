@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.5](https://github.com/duruer/frostpane/compare/v1.3.4...v1.3.5) (2026-12-29)
+
+
+### Bug Fixes
+
+* keep snow from slipping under the taskbar ([84e42c7](https://github.com/duruer/frostpane/commit/84e42c78de8d6fd02ab4204f94e25b5692d00d7d)), closes [#5](https://github.com/duruer/frostpane/issues/5)
+
 ## [1.3.4](https://github.com/duruer/frostpane/compare/v1.3.3...v1.3.4) (2026-12-27)
 
 
