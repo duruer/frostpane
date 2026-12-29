@@ -1037,6 +1037,48 @@ fn cursor_directions_and_feed_gather() {
     f.step(0.1, Some(Vec2::new(280.0, 6.0)));
 }
 
+/// Snow on the ground under a full-width panel (top at 40) after `secs` of
+/// the cursor moving along `path(t)`.
+fn under_the_panel(seed: u64, share: f64, secs: f64, path: impl Fn(f64) -> Option<Vec2>) -> f64 {
+    let mut f = field(seed);
+    f.set_share(share);
+    if share == 0.0 {
+        f.flakes.clear();
+    }
+    let panel = Surface::new(SurfaceId::Dock, Frame::new(0.0, 0.0, 800.0, 40.0));
+    f.update(std::slice::from_ref(&panel), DT, false);
+    // Flakes that started below the panel's top are not the panel's.
+    f.flakes.retain(|k| k.top > 60.0);
+    pile(&mut f, SurfaceId::Dock, 4.0);
+    let mut most: f64 = 0.0;
+    for k in 0..(secs / DT) as usize {
+        f.step(DT, path(k as f64 * DT));
+        most = most.max(total(&f.ground));
+    }
+    most
+}
+
+#[test]
+fn a_still_panel_keeps_all_snow_off_the_ground() {
+    assert_eq!(under_the_panel(60, 4.0, 40.0, |_| None), 0.0);
+}
+
+#[test]
+fn snow_brushed_off_a_panel_does_not_fall_through_it() {
+    for depth in [1.0, 4.0, 6.0, 9.0] {
+        let left = under_the_panel(61, 0.0, 8.0, |t| Some(Vec2::new(400.0 + 300.0 * (t * 3.0).sin(), 40.0 - depth)));
+        assert_eq!(left, 0.0, "cursor {depth} pt below the top");
+    }
+}
+
+#[test]
+fn flakes_stirred_by_the_cursor_do_not_pass_a_panel() {
+    let stir = |t: f64| Some(Vec2::new(400.0 + 300.0 * (t * 2.0).sin(), 50.0 + 45.0 * (t * 17.0).sin()));
+    for seed in 62..66 {
+        assert_eq!(under_the_panel(seed, 4.0, 20.0, stir), 0.0, "seed {seed}");
+    }
+}
+
 #[test]
 fn hidden_ground_is_not_carved() {
     let mut f = field(52);

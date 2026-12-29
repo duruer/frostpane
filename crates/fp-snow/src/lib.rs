@@ -281,8 +281,16 @@ impl SnowField {
         }
     }
 
+    /// Snow that goes over a ledge end at `x` leaves the screen with it.
+    fn leaves_screen(&self, x: f64, dir: f64) -> bool {
+        if dir < 0.0 { x <= 0.0 } else { x >= self.cfg.width }
+    }
+
     /// Snow sliding off an edge (snow-sim 3.15).
     fn fall(&mut self, area: f64, pos: Vec2, dir: f64, vel: Vec2) {
+        if self.leaves_screen(pos.x, dir) {
+            return;
+        }
         let pieces = self.rng.inclusive(1, 3) as usize;
         let weights: Vec<f64> = (0..pieces).map(|_| self.rng.range(0.2, 1.0)).collect();
         let total: f64 = weights.iter().sum();
@@ -299,10 +307,13 @@ impl SnowField {
     }
 
     /// Which drift a falling point lands on (snow-sim 3.5 Landing).
+    /// Beside the screen a ledge that reaches its edge goes on, and there is
+    /// no ground: nothing gets under a panel from the side.
     fn landing(&self, x: f64, above: f64, below: f64) -> Option<SurfaceId> {
         let mut best: Option<(SurfaceId, f64)> = None;
+        let edge = x.clamp(0.5, (self.cfg.width - 0.5).max(0.5));
         for (id, d) in &self.ledges {
-            if let Some(i) = d.index(x) {
+            if let Some(i) = d.index(edge) {
                 let s = d.surface(i);
                 let higher = best.is_none_or(|(_, b)| s > b);
                 if d.visible[i] && above >= d.floor(i) && below <= s && higher {
@@ -313,7 +324,7 @@ impl SnowField {
         if let Some((id, _)) = best {
             return Some(id);
         }
-        let i = self.ground.clamped_index(x);
+        let i = self.ground.index(x)?;
         if self.ground_shown && below <= self.ground.surface(i) { Some(SurfaceId::Ground) } else { None }
     }
 
@@ -409,7 +420,10 @@ impl SnowField {
 
     /// Release what a drift could not hold (not on the ground).
     fn re_release(&mut self, overflow: f64, pos: Vec2, vx: f64, id: SurfaceId) {
-        if id != SurfaceId::Ground {
+        let Some(d) = self.drift(id) else { return };
+        let (left, right) = (d.base().x, d.base().x + d.width);
+        let (end, dir) = if pos.x < (left + right) / 2.0 { (left, -1.0) } else { (right, 1.0) };
+        if id != SurfaceId::Ground && !self.leaves_screen(end, dir) {
             self.release(overflow, pos, Vec2::new(vx, -20.0), Vec2::new(2.0, 2.0), 0.25);
         }
     }
@@ -431,7 +445,7 @@ impl SnowField {
         for dx in [-0.3 * size, 0.0, 0.3 * size] {
             over += d.deposit(part, x + dx, true);
         }
-        let surface_y = d.index(x).map_or(g.pos.y, |i| d.surface(i));
+        let surface_y = d.surface(d.clamped_index(x));
         self.re_release(over, Vec2::new(x, g.pos.y - 3.0), g.vel.x * 0.3, id);
         let up = speed * self.rng.range(0.08, 0.16);
         self.release(
@@ -475,14 +489,31 @@ impl SnowField {
             return;
         }
         let (now, wind, span) = (self.now(), self.wind_now(), self.span());
+        let width = self.cfg.width;
         for f in &mut self.flakes {
-            let d = f.position(now, wind, span).dist(c);
-            if d < WAKE_RADIUS {
+            let before = f.position(now, wind, span);
+            let d = before.dist(c);
+            // One that has landed already is only waiting to be collected.
+            let landed = f.landing.is_some() && now >= f.gone;
+            if d < WAKE_RADIUS && !landed {
                 let k = (1.0 - d / WAKE_RADIUS) * WAKE_SHARE * dt;
                 f.x += v.x * k;
                 f.top += v.y * k;
                 f.landing = None;
                 f.gone = f64::from(f32::MAX);
+                // Not pushed down through a ledge it was above.
+                let after = f.position(now, wind, span);
+                for (_, l) in &self.ledges {
+                    if let Some(i) = l.index(after.x.clamp(0.5, (width - 0.5).max(0.5))) {
+                        let floor = l.floor(i) + 0.5;
+                        if l.visible[i] && before.y >= l.floor(i) && after.y < floor {
+                            f.top += floor - after.y;
+                            break;
+                        }
+                    }
+                }
+                // Their landings are gone: look for new ones in this step.
+                self.last_check = f64::NEG_INFINITY;
             }
         }
         if self.ground_shown {
@@ -512,7 +543,11 @@ impl SnowField {
             d.deposit(rest * 0.6, c.x + dir * 14.0, false);
         }
         let vel = Vec2::new(0.35 * v.x, 60.0 + 0.15 * v.len().min(FASTEST_SWEEP));
-        self.release(rest * 0.4, Vec2::new(c.x, c.y + 3.0), vel, Vec2::new(6.0, 3.0), 0.6);
+        // The cursor may be below the ledge's top; the snow starts above it.
+        let floor = (d.clamped_index(c.x - 6.0)..=d.clamped_index(c.x + 6.0))
+            .map(|i| d.floor(i))
+            .fold(f64::NEG_INFINITY, f64::max);
+        self.release(rest * 0.4, Vec2::new(c.x, (c.y + 3.0).max(floor + 1.0)), vel, Vec2::new(6.0, 3.0), 0.6);
     }
 
     fn plough(&mut self) {
