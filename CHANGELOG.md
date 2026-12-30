@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.3.6](https://github.com/duruer/frostpane/compare/v1.3.5...v1.3.6) (2026-12-30)
+
+
+### Bug Fixes
+
+* show snow on KDE Plasma Wayland ([33557d4](https://github.com/duruer/frostpane/commit/33557d47c3f5c3965cc595646ae436108001cde6))
+* stop crashing at exit on Wayland with NVIDIA ([c0658b8](https://github.com/duruer/frostpane/commit/c0658b81c14112b49d139b54f3b57a7225a98688))
+
 ## [1.3.5](https://github.com/duruer/frostpane/compare/v1.3.4...v1.3.5) (2026-12-29)
 
 
