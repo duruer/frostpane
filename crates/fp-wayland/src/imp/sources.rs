@@ -144,7 +144,7 @@ struct Receiver {
 #[zbus::interface(name = "org.frostpane.Geometry")]
 impl Receiver {
     fn report(&self, json: String) {
-        if let Some(s) = logic::kwin_report(&json) {
+        if let Some(s) = logic::kwin_report(&json, std::process::id()) {
             *self.latest.lock().unwrap_or_else(PoisonError::into_inner) = Some(s);
             nudge(&self.wake);
         }

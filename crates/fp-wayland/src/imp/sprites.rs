@@ -17,9 +17,8 @@
 //! get an empty input region, so clicks fall through to the window below.
 
 use super::Shared;
-use super::overlay::NAMESPACE;
 use super::wl::Wl;
-use crate::logic::{self, Placement, Snapshot};
+use crate::logic::{self, NAMESPACE, Placement, Snapshot};
 use fp_core::geom::PixelRect;
 use fp_core::scene::HitMode;
 use fp_platform::sprites::{Place, SpriteBackend, WinId};

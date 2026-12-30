@@ -9,7 +9,7 @@
 
 use super::Shared;
 use super::wl::Wl;
-use crate::logic;
+use crate::logic::{self, NAMESPACE};
 use fp_core::geom::PixelRect;
 use fp_platform::overlay::{OverlayBackend, PanelTarget, PanelWindow, Stack, pick_alpha};
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle};
@@ -23,9 +23,6 @@ use std::sync::Arc;
 use wayland_client::Proxy;
 use wayland_client::protocol::{wl_shm, wl_subsurface, wl_surface};
 use wayland_protocols::wp::viewporter::client::wp_viewport;
-
-/// Layer-shell namespace of every surface we create.
-pub const NAMESPACE: &str = "frostpane";
 
 /// The Wayland overlay backend. `None` inside: no usable connection, every
 /// panel fails (the app runs without overlay).

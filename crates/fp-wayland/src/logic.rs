@@ -597,10 +597,17 @@ pub fn kwin_script(service: &str) -> String {
     KWIN_SCRIPT.replace("%SERVICE%", &safe)
 }
 
+/// Layer-shell namespace of every surface we create.
+pub const NAMESPACE: &str = "frostpane";
+
 /// One report of the KWin script:
 /// `{"windows":[{"id","g":[x,y,w,h],"min","desk","above","full","op","pid","cls","act"}],
 ///   "areas":[{"name","g":[..],"a":[..]}]}`, windows top first.
-pub fn kwin_report(json: &str) -> Option<Snapshot> {
+///
+/// KWin lists our layer surfaces (process `own_pid`) as normal windows, with
+/// the namespace as their class. They are left out: the overlay covers the
+/// whole screen, which would count as a full-screen window and hide the snow.
+pub fn kwin_report(json: &str, own_pid: u32) -> Option<Snapshot> {
     let v: Value = serde_json::from_str(json).ok()?;
     let four = |w: &Value, k: &str| {
         let a = w.get(k).and_then(Value::as_array);
@@ -631,6 +638,7 @@ pub fn kwin_report(json: &str) -> Option<Snapshot> {
                 alpha: alpha_of(w.get("op").and_then(Value::as_f64)),
             }
         })
+        .filter(|w| w.pid != Some(own_pid) || w.owner != NAMESPACE)
         .collect();
     let reserved = v
         .get("areas")
@@ -879,6 +887,7 @@ mod tests {
                 {"id":"{a}","g":[10.4,20,300,200],"min":false,"desk":true,"above":true,"full":false,"op":0.5,"pid":9,"cls":"dolphin","act":true},
                 {"id":"{b}","g":[0,0,10,10],"min":true,"desk":false,"op":1.0}
             ],"areas":[{"name":"DP-1","g":[0,0,1920,1080],"a":[0,0,1920,1036]}]}"#,
+            1,
         )
         .unwrap();
         assert_eq!(r.windows.len(), 2);
@@ -888,10 +897,26 @@ mod tests {
         assert_eq!(a.id, hash_id("{a}"));
         assert!(r.windows[1].iconic && r.windows[1].cloaked && r.windows[1].alpha.is_none());
         assert_eq!(r.reserved, vec![("DP-1".to_string(), Reserved { bottom: 44, ..Default::default() })]);
-        assert!(kwin_report("nope").is_none());
-        assert_eq!(kwin_report("{}"), Some(Snapshot::default()));
+        assert!(kwin_report("nope", 1).is_none());
+        assert_eq!(kwin_report("{}", 1), Some(Snapshot::default()));
         assert_eq!(alpha_of(Some(f64::NAN)), None);
         assert_ne!(hash_id("a"), hash_id("b"));
         assert!(hash_id("x") >= 0);
+    }
+
+    /// What KWin 6.8 reports while the overlay is up.
+    #[test]
+    fn kwin_own_overlay_is_no_window() {
+        let json = r#"{"windows":[
+            {"id":"{o}","g":[0,0,1600,900],"pid":7,"cls":"frostpane"},
+            {"id":"{m}","g":[261,82,1078,735],"pid":7,"cls":"Frostpane"},
+            {"id":"{k}","g":[400,350,600,300],"pid":8,"cls":"org.kde.konsole"}
+        ]}"#;
+        let owners =
+            |pid| -> Vec<String> { kwin_report(json, pid).unwrap().windows.into_iter().map(|w| w.owner).collect() };
+        assert_eq!(owners(7), ["Frostpane", "org.kde.konsole"]);
+        // The same class in another process is a window like any other.
+        assert_eq!(owners(9), ["frostpane", "Frostpane", "org.kde.konsole"]);
+        assert!(!kwin_report(json, 7).unwrap().own_at(7, 1.0, (10, 10)));
     }
 }
