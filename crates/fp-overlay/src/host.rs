@@ -590,6 +590,31 @@ impl<B: OverlayBackend> State<B> {
     }
 }
 
+/// The wgpu instance of an overlay.
+fn instance(backends: wgpu::Backends) -> wgpu::Instance {
+    let make = || {
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        desc.backends = backends;
+        wgpu::Instance::new(desc)
+    };
+    // On Linux one instance serves every overlay and is never destroyed: with
+    // NVIDIA's Wayland driver, `vkDestroyInstance` breaks the swap chains of
+    // the other instances (the app window's), and freeing those crashes.
+    #[cfg(target_os = "linux")]
+    {
+        static KEPT: Mutex<Vec<(wgpu::Backends, wgpu::Instance)>> = Mutex::new(Vec::new());
+        let mut kept = lock(&KEPT);
+        if let Some((_, i)) = kept.iter().find(|(b, _)| *b == backends) {
+            return i.clone();
+        }
+        let made = make();
+        kept.push((backends, made.clone()));
+        made
+    }
+    #[cfg(not(target_os = "linux"))]
+    make()
+}
+
 /// All overlay panels. Create, use and drop on the UI thread.
 pub(crate) struct Host<B: OverlayBackend> {
     state: Arc<Mutex<State<B>>>,
@@ -600,9 +625,7 @@ pub(crate) struct Host<B: OverlayBackend> {
 
 impl<B: OverlayBackend> Host<B> {
     pub(crate) fn new(backend: B, monitors: &[MonitorInfo], cfg: Config) -> Result<Self, String> {
-        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
-        desc.backends = B::BACKENDS;
-        let instance = wgpu::Instance::new(desc);
+        let instance = instance(B::BACKENDS);
 
         let mut pending: Vec<(PanelInfo, PixelRect, PanelWin, (u32, u32))> = Vec::new();
         for (m, info) in monitors.iter().zip(plan::panel_infos(monitors)) {
